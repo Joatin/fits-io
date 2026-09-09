@@ -4,6 +4,32 @@ All notable changes to this crate are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-09-09
+
+### Fixed
+
+* **The header spellings N.I.N.A. and PixInsight write are read.** A card that
+  failed to parse failed the whole header, so a single unexpected spelling made
+  a file unreadable rather than one keyword unavailable — every frame N.I.N.A.
+  writes and every master PixInsight integrates was rejected outright.
+  * `SITELAT` and `SITELONG` take a sexagesimal string (`'30 34 00.000'`,
+    `'-104 5 00.000'`) as well as decimal degrees. The sign is applied to the
+    whole angle, so `-0 30 00` is half a degree south.
+  * `XBINNING`, `YBINNING`, `CCDXBIN`, `CCDYBIN`, `XORGSUBF`, `YORGSUBF`,
+    `FOCUSPOS`, `IMAGEW` and `IMAGEH` take a whole number written with a decimal
+    point (`XBINNING = 1.`), which is what PixInsight writes. A value with a
+    fraction is still refused.
+  * `IMAGETYP` is matched on letters and digits alone, with a trailing `frame`
+    or `field` dropped, so `'Master Flat'`, `'MASTER_DARK'`, `'Light Frame'` and
+    `'Flat Field'` are recognised. `'Dark Flat'` is deliberately left
+    `Unknown` — a flat-dark is neither a dark nor a flat.
+* Where one of those convention keywords still cannot be read, the card degrades
+  to the plain keyword-and-value pair an unknown keyword becomes, rather than
+  failing the file. The structural keywords are unchanged and still fail loudly.
+* `YORGSUBF` is parsed into `Card::SubframeYPositionInBinnedPixels` rather than
+  the X variant, so `Header::subframe_y_position_in_binned_pixels` no longer
+  returns `None` for every file.
+
 ## [0.2.0] - 2026-08-31
 
 ### Added
