@@ -812,10 +812,9 @@ impl Card {
         buf: &[u8; 80],
     ) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::SubframeXPositionInBinnedPixels { value, comment })
-        } else {
-            Err("Invalid XORGSUBF data format".into())
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::SubframeXPositionInBinnedPixels { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::XORGSUBF, value)),
         }
     }
 
@@ -823,46 +822,46 @@ impl Card {
         buf: &[u8; 80],
     ) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::SubframeXPositionInBinnedPixels { value, comment })
-        } else {
-            Err("Invalid YORGSUBF data format".into())
+        // The Y card, not the X one. This read `SubframeXPositionInBinnedPixels`
+        // — a copy from the function above — which made
+        // `Header::subframe_y_position_in_binned_pixels` return `None` for every
+        // file ever written, since nothing could produce the variant it looks
+        // for.
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::SubframeYPositionInBinnedPixels { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::YORGSUBF, value)),
         }
     }
 
     fn parse_binned_pixels_x(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::BinnedPixelsX { value, comment })
-        } else {
-            Err("Invalid XBINNING data format".into())
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::BinnedPixelsX { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::XBINNING, value)),
         }
     }
 
     fn parse_binned_pixels_y(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::BinnedPixelsY { value, comment })
-        } else {
-            Err("Invalid YBINNING data format".into())
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::BinnedPixelsY { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::YBINNING, value)),
         }
     }
 
     fn parse_ccd_binned_pixels_x(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::CCDBinnedPixelsX { value, comment })
-        } else {
-            Err("Invalid CCDXBIN data format".into())
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::CCDBinnedPixelsX { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::CCDXBIN, value)),
         }
     }
 
     fn parse_ccd_binned_pixels_y(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::CCDBinnedPixelsY { value, comment })
-        } else {
-            Err("Invalid CCDYBIN data format".into())
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::CCDBinnedPixelsY { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::CCDYBIN, value)),
         }
     }
 
@@ -939,46 +938,57 @@ impl Card {
 
     fn parse_focus_position(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::FocusPosition { value, comment })
-        } else {
-            Err("Invalid FOCUSPOS data format".into())
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::FocusPosition { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::FOCUSPOS, value)),
         }
     }
 
     fn parse_site_longitude(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Some((value, comment)) = as_float(value) {
-            Ok(Card::SiteLongitude { value, comment })
-        } else {
-            Err("Invalid SITELONG data format".into())
+        match as_degrees(&value) {
+            Some((value, comment)) => Ok(Card::SiteLongitude { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::SITELONG, value)),
         }
     }
 
     fn parse_site_latitude(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Some((value, comment)) = as_float(value) {
-            Ok(Card::SiteLatitude { value, comment })
-        } else {
-            Err("Invalid SITELAT data format".into())
+        match as_degrees(&value) {
+            Some((value, comment)) => Ok(Card::SiteLatitude { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::SITELAT, value)),
+        }
+    }
+
+    /// A card whose keyword this crate knows but whose value it cannot read,
+    /// kept as the plain keyword-and-value pair an unknown keyword becomes.
+    ///
+    /// **Only for the convention keywords, never the structural ones.**
+    /// `SITELAT` and its like are not in the standard at all; every writer
+    /// spells them how it likes, and the next spelling nobody anticipated
+    /// should cost the caller that one reading rather than the whole file.
+    /// `NAXIS` is the opposite case: a header whose axis count cannot be read
+    /// is not a header, and failing loudly is the only honest answer.
+    fn unrecognised(key: &str, value: Value) -> Self {
+        Card::Value {
+            name: key.to_string(),
+            value,
         }
     }
 
     fn parse_image_width(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::ImageWidth { value, comment })
-        } else {
-            Err("Invalid IMAGEW data format".into())
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::ImageWidth { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::IMAGEW, value)),
         }
     }
 
     fn parse_image_height(buf: &[u8; 80]) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let value = parse_value(&buf[10..])?;
-        if let Value::Integer { value, comment } = value {
-            Ok(Card::ImageHeight { value, comment })
-        } else {
-            Err("Invalid IMAGEH data format".into())
+        match as_whole_number(&value) {
+            Some((value, comment)) => Ok(Card::ImageHeight { value, comment }),
+            None => Ok(Self::unrecognised(card_keys::IMAGEH, value)),
         }
     }
 
@@ -1595,6 +1605,85 @@ fn as_float(value: Value) -> Option<(f64, Option<String>)> {
     }
 }
 
+/// Reads a card value that a camera's convention types as a whole number.
+///
+/// **The mirror of `as_float`, and the same lesson from the other side.** That
+/// one exists because writers drop the decimal point from a whole float; this
+/// one because they add one to a whole integer. PixInsight writes the binning
+/// of every master it integrates as `XBINNING = 1.`, which parses as a float,
+/// and a parser insisting on `Value::Integer` rejected the card and with it the
+/// whole file — so a session's master flats were unreadable while the lights
+/// they belonged to read perfectly.
+///
+/// A float with a fraction is *not* accepted: a binning of 1.5 is not a
+/// spelling of anything, and rounding it would invent a number no writer meant.
+///
+/// Only for the convention keywords. `NAXIS` and its like are typed integer by
+/// the standard, and a writer that puts a float there has written a broken
+/// header rather than a differently-spelled one.
+fn as_whole_number(value: &Value) -> Option<(i64, Option<String>)> {
+    match value {
+        Value::Integer { value, comment } => Some((*value, comment.clone())),
+        Value::Float { value, comment } if value.fract() == 0.0 && value.is_finite() => {
+            Some((*value as i64, comment.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Reads a card value that names an angle in degrees, in either of the two
+/// spellings capture software uses for it.
+///
+/// `SITELAT` and `SITELONG` are a convention rather than standard keywords, and
+/// the writers disagree about them: an ASIAIR puts decimal degrees
+/// (`SITELAT = 59.2013`), N.I.N.A. puts a sexagesimal *string*
+/// (`SITELAT = '30 34 00.000'`). Insisting on the number rejected the card, and
+/// — as `as_float` above says — a rejected card failed the whole header, so
+/// every frame N.I.N.A. ever wrote was unreadable rather than merely missing
+/// its observing site.
+fn as_degrees(value: &Value) -> Option<(f64, Option<String>)> {
+    match value {
+        Value::String { value, comment } => {
+            sexagesimal_degrees(value).map(|degrees| (degrees, comment.clone()))
+        }
+        other => as_float(other.clone()),
+    }
+}
+
+/// Degrees, arcminutes and arcseconds as one number, separated by spaces or
+/// colons, with the trailing fields optional.
+///
+/// **The sign belongs to the whole angle, not to the degrees.** `-0 30 00` is
+/// half a degree south, and a reader that took the sign off the degrees alone
+/// would put it half a degree north — the failure is invisible for every site
+/// except the ones within a degree of the equator or the meridian.
+fn sexagesimal_degrees(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let negative = text.starts_with('-');
+    let mut fields = text
+        .trim_start_matches(['+', '-'])
+        .split([' ', ':'])
+        .filter(|field| !field.is_empty())
+        .map(str::parse::<f64>);
+
+    let degrees = fields.next()?.ok()?;
+    let minutes = fields.next().transpose().ok()?.unwrap_or(0.0);
+    let seconds = fields.next().transpose().ok()?.unwrap_or(0.0);
+    // Four fields is not an angle, and minutes or seconds past sixty say the
+    // text was never sexagesimal in the first place — better to hand it back
+    // unread than to invent a position from it.
+    if fields.next().is_some()
+        || !(0.0..60.0).contains(&minutes)
+        || !(0.0..60.0).contains(&seconds)
+        || degrees < 0.0
+    {
+        return None;
+    }
+
+    let magnitude = degrees + minutes / 60.0 + seconds / 3600.0;
+    Some(if negative { -magnitude } else { magnitude })
+}
+
 fn parse_number(v: String, c: Option<String>) -> Result<Value, Box<dyn Error + Send + Sync>> {
     if v.is_empty() {
         Ok(Value::Undefined) // FITSv4, section 4.1.2.3
@@ -2056,6 +2145,117 @@ mod write_tests {
                 "from {:?}",
                 String::from_utf8_lossy(&bytes)
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod site_tests {
+    use super::{Card, Value};
+
+    /// A card as a reader meets it: eighty characters, space-padded.
+    fn parsed(text: &str) -> Card {
+        let mut buf = [b' '; 80];
+        buf[..text.len()].copy_from_slice(text.as_bytes());
+        Card::try_from(&buf).expect("a header card must not fail the file")
+    }
+
+    fn degrees(card: &Card) -> f64 {
+        match card {
+            Card::SiteLatitude { value, .. } | Card::SiteLongitude { value, .. } => *value,
+            other => panic!("not a site card: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_asiair_writes_the_site_as_decimal_degrees() {
+        let card = parsed("SITELAT =              59.2013 / latitude of the imaging site");
+
+        assert!((degrees(&card) - 59.2013).abs() < 1e-9, "{card:?}");
+    }
+
+    #[test]
+    fn nina_writes_the_site_as_a_sexagesimal_string() {
+        // The frame this comes from is a Moana Project sub. Before this parsed,
+        // every N.I.N.A. file in existence was rejected outright — not for want
+        // of an observing site, but as an unreadable header.
+        let card = parsed("SITELAT = '30 34 00.000'       / Approx latitude of the imaging site");
+
+        assert!((degrees(&card) - 30.566_666_666).abs() < 1e-6, "{card:?}");
+    }
+
+    #[test]
+    fn the_sign_belongs_to_the_whole_angle_and_not_to_the_degrees() {
+        let west = parsed("SITELONG= '-104 5 00.000'      / longitude");
+        assert!((degrees(&west) + 104.083_333_333).abs() < 1e-6, "{west:?}");
+
+        // The trap: with the degrees at zero the sign has nothing to attach to,
+        // and a reader that negated only them puts this site in the wrong
+        // hemisphere while every other site it reads comes out right.
+        let just_south = parsed("SITELAT = '-0 30 00.0'         / half a degree south");
+        assert!((degrees(&just_south) + 0.5).abs() < 1e-9, "{just_south:?}");
+    }
+
+    #[test]
+    fn colons_and_a_missing_seconds_field_are_both_allowed() {
+        let card = parsed("SITELAT = '30:34'              / degrees and minutes only");
+
+        assert!((degrees(&card) - 30.566_666_666).abs() < 1e-6, "{card:?}");
+    }
+
+    #[test]
+    fn pixinsight_writes_a_whole_binning_with_a_decimal_point() {
+        // From a Moana Project master flat. The lights beside it read perfectly
+        // and every master was rejected, on this one card.
+        let card = parsed("XBINNING=                   1. / Binning factor, horizontal axis");
+
+        assert_eq!(
+            card,
+            Card::BinnedPixelsX {
+                value: 1,
+                comment: Some("Binning factor, horizontal axis".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_binning_with_a_fraction_is_not_a_spelling_of_anything() {
+        // 1.5 is not a whole number badly written, so it is handed back unread
+        // rather than rounded into a number no writer meant.
+        let card = parsed("XBINNING=                  1.5 / not a binning");
+
+        assert!(matches!(card, Card::Value { .. }), "{card:?}");
+    }
+
+    #[test]
+    fn the_y_subframe_origin_is_the_y_card() {
+        // It was parsed into the *X* variant, so nothing could ever produce the
+        // Y one and `Header::subframe_y_position_in_binned_pixels` was `None`
+        // for every file ever written.
+        let card = parsed("YORGSUBF=                   12 / Subframe Y position");
+
+        assert_eq!(
+            card,
+            Card::SubframeYPositionInBinnedPixels {
+                value: 12,
+                comment: Some("Subframe Y position".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_site_nobody_can_read_costs_the_reading_and_not_the_file() {
+        // A convention keyword, so an unanticipated spelling degrades to the
+        // plain keyword-and-value pair an unknown keyword becomes. The caller
+        // loses the site; it does not lose the frame.
+        let card = parsed("SITELAT = 'somewhere in Texas' / not an angle at all");
+
+        match card {
+            Card::Value { name, value } => {
+                assert_eq!(name, "SITELAT");
+                assert!(matches!(value, Value::String { .. }), "{value:?}");
+            }
+            other => panic!("expected a plain value card, got {other:?}"),
         }
     }
 }
