@@ -7,6 +7,11 @@ exposure — behind one decoder trait.
 * `Readout`: the whole of what a raw decoder delivers. No black level taken off,
   no white balance, no demosaic, no curve.
 * `RawDecoder`: one file in, its `Readout` out; the mosaic only when asked for.
+* `cr3::Cr3`: Canon's CR3, read in pure Rust: the container, EXIF and Canon's
+  maker notes, and the lossless CRX codec. The crop is the file's own active
+  area (6984 × 4660 on an EOS 90D, the frame an ASIAIR writes), the black level
+  the masked border's, and the clock carries EXIF's UTC offset and sub-seconds.
+  C-RAW (lossy) files are refused with a reason for now.
 * `dng::write_dng` (feature `dng-writer`): a minimal DNG writer, so a test can
   hand a decoder a real file without committing one.
 
