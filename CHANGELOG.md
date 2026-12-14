@@ -4,6 +4,34 @@ All notable changes to this crate are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - Unreleased
+
+### Added
+
+* **Camera raw files, behind the new `raw` feature.** `fits_io::raw` turns a
+  DSLR's or mirrorless camera's raw readout into the FITS frame an ASIAIR would
+  have written, in memory: the sensor's own numbers shifted onto sixteen bits,
+  cropped to the light-sensitive area, with `IMAGETYP`, `OBJECT`, `EXPTIME`,
+  `ISOSPEED`, `INSTRUME`, `BAYERPAT`, `DATE-OBS`, `FOCALLEN`, `CCD-TEMP`,
+  `BLKLEVEL` and `WHTLEVEL`. `read_header` and `read_frame` return a
+  `FitsSlice`; `FrameCards` carries the frame type and target, which a raw file
+  cannot say about itself. Decoding is behind `RawDecoder` from the new
+  [`raw-mosaic`](raw-mosaic) crate, and no decoder ships: install one with
+  `raw::set_decoder`, or a read fails saying so. The feature is pure Rust and
+  changes nothing for anyone who does not enable it.
+* The repository is now a Cargo workspace, with `raw-mosaic` 0.1.0 beside
+  fits-io: `Readout`, `RawDecoder`, and a minimal DNG writer for tests behind
+  its `dng-writer` feature. It does not depend on fits-io.
+
+### Fixed
+
+* **A string with a quote in it reads back whole.** The standard escapes a
+  quote inside a string by doubling it, and fits-io wrote it that way but read
+  `'Barnard''s Loop'` as `Barnard`: the string ended at the first quote. It now
+  reads as `Barnard's Loop`, with any comment after it intact.
+* A long string written across `CONTINUE` cards no longer splits a doubled
+  quote between two cards.
+
 ## [0.2.1] - 2026-09-09
 
 ### Fixed

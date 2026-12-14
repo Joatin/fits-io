@@ -1,7 +1,7 @@
 [package]
 name = "fits-io"
 edition = "2024"
-version = "0.2.1"
+version = "0.2.2"
 description = "A pure-Rust FITS file reading and writing library inspired by CFITSIO, focused on safety, clarity, and performance."
 keywords = ["fits", "cfitsio", "astronomy", "healpix"]
 readme = "README.md"
@@ -24,7 +24,13 @@ exclude = [
     "**/*.fits.gz",
     "**/*.fts.gz",
     "**/.DS_Store",
+    "/raw-mosaic",
 ]
+
+# `raw-mosaic` sits beside fits-io and does not depend on it: a camera's mosaic
+# is useful to more than FITS. fits-io's `raw` feature depends on it.
+[workspace]
+members = [".", "raw-mosaic"]
 
 [package.metadata.docs.rs]
 # Otherwise the serde, tokio and gzip parts of the API are missing from the docs.
@@ -42,6 +48,7 @@ chrono = "0.4.42"
 latlong = "0.1"
 thiserror = "2.0"
 rayon = { version = "1.11.0", optional = true }
+raw-mosaic = { version = "0.1.0", path = "raw-mosaic", optional = true }
 
 [dev-dependencies]
 flate2 = "1.0"
@@ -62,6 +69,9 @@ tokio = ["dep:tokio", "dep:futures", "dep:tokio-stream"]
 fs = []
 serde = ["dep:serde"]
 rayon = ["dep:rayon"]
+# Camera raw files read as the FITS frame an ASIAIR would have written, through
+# a decoder the caller installs (see `raw-mosaic`). Pure Rust; no decoder ships.
+raw = ["dep:raw-mosaic"]
 
 # Most tests read a file from disk, so they need the `fs` feature. Declaring that
 # here lets `cargo test --no-default-features` run the tests that do not, which

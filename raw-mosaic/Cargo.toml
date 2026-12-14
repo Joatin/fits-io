@@ -1,0 +1,25 @@
+[package]
+name = "raw-mosaic"
+edition = "2024"
+version = "0.1.0"
+description = "A camera raw file's sensor readout — the mosaic as the camera read it out, with its pattern, levels and exposure — behind one decoder trait."
+keywords = ["raw", "camera", "bayer", "astrophotography", "dng"]
+readme = "README.md"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/Joatin/fits-io"
+categories = ["multimedia::images", "science"]
+rust-version = "1.88"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+chrono = { version = "0.4.42", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+# A minimal DNG writer, so a test can hand a decoder a real file. Not for
+# making DNGs anyone would develop.
+dng-writer = []

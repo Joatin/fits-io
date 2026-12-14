@@ -224,6 +224,31 @@ fn a_long_string_is_written_across_continue_cards() -> TestResult {
 }
 
 #[test]
+fn a_long_string_with_quotes_survives_continue_cards() -> TestResult {
+    // Each quote is written doubled; wherever the value is split across cards,
+    // a doubled quote must land whole on one of them. A first card holds 67
+    // characters of string, so the 67th being a quote puts its double right
+    // on the cut.
+    let long = "x".repeat(66) + "'s Loop, " + &"Barnard's Loop, ".repeat(8) + "end";
+
+    let fits = round_trip("header-continue-quotes.fits", |header| {
+        header.set_card("LONGVAL", long.as_str())?;
+        Ok(())
+    })?;
+
+    assert_eq!(
+        fits.primary_hdu()
+            .header()
+            .card("LONGVAL")
+            .map(|v| v.value_to_string())
+            .as_deref(),
+        Some(long.as_str())
+    );
+
+    Ok(())
+}
+
+#[test]
 fn comment_and_history_cards_pile_up_rather_than_replacing_each_other() -> TestResult {
     let fits = round_trip("header-comments.fits", |header| {
         header.add_comment("stacked from 42 subs");

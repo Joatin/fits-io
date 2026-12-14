@@ -19,6 +19,8 @@ pub mod fs;
 pub mod hdu;
 pub mod header;
 pub mod image;
+#[cfg(feature = "raw")]
+pub mod raw;
 mod result;
 mod util;
 pub mod wcs;

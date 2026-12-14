@@ -1542,18 +1542,20 @@ pub fn split_value_and_comment(
 ) -> Result<(String, Option<String>), Box<dyn Error + Send + Sync>> {
     let raw = std::str::from_utf8(buf.trim_ascii())?;
 
-    if raw.starts_with("'") {
-        let parts: Vec<_> = raw.split("'").collect();
-        if let Some(part) = parts.get(2) {
-            let comment_parts: Vec<_> = part.split("/").collect();
-            return Ok((
-                format!("'{}'", parts[1]).trim_ascii().into(),
-                comment_parts
-                    .get(1)
-                    .map(|i| i.trim_ascii())
-                    .map(|i| (*i).into()),
-            ));
-        }
+    // A string runs to the first quote that is not one of the standard's
+    // doubled quotes (`''`), which stand for a quote inside the string.
+    if raw.starts_with('\'')
+        && let Some(close) = closing_quote(raw)
+    {
+        let (string, rest) = raw.split_at(close + 1);
+        let comment_parts: Vec<_> = rest.split('/').collect();
+        return Ok((
+            string.trim_ascii().into(),
+            comment_parts
+                .get(1)
+                .map(|i| i.trim_ascii())
+                .map(|i| (*i).into()),
+        ));
     }
 
     let parts: Vec<_> = raw.split("/").collect();
@@ -1562,6 +1564,24 @@ pub fn split_value_and_comment(
         parts[0].trim_ascii().into(),
         parts.get(1).map(|i| i.trim_ascii()).map(|i| (*i).into()),
     ))
+}
+
+/// The byte index of the quote that closes the string `raw` opens with, past
+/// any doubled quotes inside it; `None` when the string never closes.
+fn closing_quote(raw: &str) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    let mut at = 1;
+    while at < bytes.len() {
+        if bytes[at] == b'\'' {
+            if bytes.get(at + 1) == Some(&b'\'') {
+                at += 2;
+                continue;
+            }
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
 }
 
 fn parse_string(s: String) -> Result<String, Box<dyn Error + Send + Sync>> {
@@ -1578,16 +1598,8 @@ fn parse_string(s: String) -> Result<String, Box<dyn Error + Send + Sync>> {
         }
     };
 
-    if value.is_empty() {
-        Ok(value.to_string())
-    } else {
-        let value = value.trim_end().to_string();
-        if value.is_empty() {
-            Ok("".to_string())
-        } else {
-            Ok(value)
-        }
-    }
+    // Trailing blanks are not significant; a doubled quote is one quote.
+    Ok(value.trim_end().replace("''", "'"))
 }
 
 /// Reads a card value that the FITS standard types as floating point.
@@ -1885,7 +1897,7 @@ impl Card {
 
         // Every card but the last needs a column for the `&` that says more
         // follows.
-        let mut chunks = chunk(&escaped, room - 1);
+        let mut chunks = chunk_escaped(&value, room - 1);
 
         // A comment with nowhere to sit gets a continuation of its own.
         if let Some(needed) = comment_room {
@@ -1917,24 +1929,27 @@ impl Card {
     }
 }
 
-/// Splits `text` into pieces of at most `room` bytes, on character boundaries.
-fn chunk(text: &str, room: usize) -> Vec<String> {
+/// Splits `value` into pieces whose escaped form (each quote doubled) is at
+/// most `room` bytes, and escapes them. A doubled quote is never split across
+/// two cards, where each half would read as the end of a string.
+fn chunk_escaped(value: &str, room: usize) -> Vec<String> {
     let mut chunks = Vec::new();
-    let mut rest = text;
+    let mut piece = String::new();
 
-    while !rest.is_empty() {
-        let mut at = room.min(rest.len());
-        while at > 0 && !rest.is_char_boundary(at) {
-            at -= 1;
+    for c in value.chars() {
+        let width = if c == '\'' { 2 } else { c.len_utf8() };
+        if !piece.is_empty() && piece.len() + width > room {
+            chunks.push(std::mem::take(&mut piece));
         }
-
-        let (head, tail) = rest.split_at(at.max(1).min(rest.len()));
-        chunks.push(head.to_string());
-        rest = tail;
+        if c == '\'' {
+            piece.push_str("''");
+        } else {
+            piece.push(c);
+        }
     }
 
-    if chunks.is_empty() {
-        chunks.push(String::new());
+    if !piece.is_empty() || chunks.is_empty() {
+        chunks.push(piece);
     }
 
     chunks
@@ -2146,6 +2161,60 @@ mod write_tests {
                 String::from_utf8_lossy(&bytes)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::Card;
+
+    fn parsed(text: &str) -> Card {
+        let mut buf = [b' '; 80];
+        buf[..text.len()].copy_from_slice(text.as_bytes());
+        Card::try_from(&buf).expect("a header card must not fail the file")
+    }
+
+    #[test]
+    fn a_doubled_quote_reads_back_as_one_and_the_string_whole() {
+        // The standard's escape: `''` inside a string is one quote, not its end.
+        let card = parsed("OBJECT  = 'Barnard''s Loop'   / the target");
+
+        assert_eq!(
+            card,
+            Card::Object {
+                value: "Barnard's Loop".into(),
+                comment: Some("the target".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn quotes_at_either_end_of_a_string_are_read_too() {
+        assert_eq!(
+            parsed("OBJECT  = '''quoted'''"),
+            Card::Object {
+                value: "'quoted'".into(),
+                comment: None,
+            }
+        );
+        assert_eq!(
+            parsed("OBJECT  = ''''"),
+            Card::Object {
+                value: "'".into(),
+                comment: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_string_with_quotes_round_trips_through_bytes() {
+        let original = Card::Object {
+            value: "Barnard's Loop, it's".into(),
+            comment: Some("a comment".into()),
+        };
+        let parsed = Card::try_from(&original.to_bytes()).expect("a card this crate wrote");
+
+        assert_eq!(parsed, original);
     }
 }
 
