@@ -23,7 +23,13 @@ fn fnv1a64(values: &[u16]) -> u64 {
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut args = std::env::args().skip(1);
     let path = PathBuf::from(args.next().ok_or("give a file")?);
-    let pixels = args.any(|arg| arg == "--pixels");
+    let rest: Vec<String> = args.collect();
+    let pixels = rest.iter().any(|arg| arg == "--pixels");
+    let pgm = rest
+        .iter()
+        .position(|arg| arg == "--pgm")
+        .and_then(|at| rest.get(at + 1))
+        .map(PathBuf::from);
     let start = Instant::now();
     let mut readout = Cr3.read(&path, pixels)?;
     let elapsed = start.elapsed();
@@ -43,6 +49,34 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             "darkest 0.01 %: {darkest} (16-bit {})",
             u32::from(darkest) * 4
         );
+        if let Some(pgm) = pgm {
+            // One green of each 2x2 tile, a square-root stretch, as 8-bit PGM:
+            // the whole frame at half size, then a full-size crop where the
+            // two tiles of a 90D meet.
+            let (width, height) = (readout.width, readout.height);
+            let black = readout.black_level.unwrap_or(0.0);
+            let white = f64::from(readout.white_level);
+            let tone = |v: u16| {
+                let x = ((f64::from(v) - black) / (white - black)).clamp(0.0, 1.0);
+                (x.sqrt() * 255.0) as u8
+            };
+            let mut out = format!("P5 {} {} 255\n", width / 2, height / 2).into_bytes();
+            for y in 0..height / 2 {
+                for x in 0..width / 2 {
+                    out.push(tone(mosaic[(2 * y) * width + 2 * x + 1]));
+                }
+            }
+            std::fs::write(&pgm, out)?;
+            let seam = 3564 - 144;
+            let (x0, y0, w, h) = (seam - 200, height / 2 - 200, 400, 400);
+            let mut crop = format!("P5 {w} {h} 255\n").into_bytes();
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    crop.push(tone(mosaic[y * width + x]));
+                }
+            }
+            std::fs::write(pgm.with_extension("seam.pgm"), crop)?;
+        }
     }
     println!("read in {elapsed:?}");
     Ok(())

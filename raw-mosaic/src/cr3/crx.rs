@@ -1,6 +1,7 @@
-//! **Canon's CRX codec**, the lossless kind: a raw image split into four
-//! colour planes, each plane into tiles, each tile coded line by line with an
-//! adaptive Golomb–Rice code.
+//! **Canon's CRX codec**: a raw image split into four colour planes, each
+//! plane into tiles, each tile coded line by line with an adaptive
+//! Golomb–Rice code — directly for a lossless raw, through a wavelet for
+//! C-RAW.
 //!
 //! How it works, as this module reads it:
 //!
@@ -16,10 +17,14 @@
 //! - **Values** are signed around the middle of the range: the sample is
 //!   `2^(bits−1) + value`, clamped to `bits` bits.
 //!
-//! C-RAW — the lossy kind — adds a three-level 5/3 wavelet and quantisation
-//! on top of the same line coder. It is not read yet, and says so.
+//! C-RAW — the lossy kind — codes ten subbands a plane with the same line
+//! coder and undoes a three-level 5/3 wavelet over them ([`super::wavelet`]).
+//! The newer bodies' C-RAW, with a quantisation table per tile (`CMP1`
+//! version 2), is not read yet, and says so.
 
 use crate::Result;
+
+use super::wavelet;
 
 /// `CMP1`, the header every raw track carries in its `CRAW` sample entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,9 +222,10 @@ const RUN_BITS: [u32; 32] = [
 ];
 
 /// One coded plane of one tile, decoded line by line.
-struct Band<'a> {
+pub(super) struct Band<'a> {
     bits: Bits<'a>,
     width: usize,
+    height: usize,
     /// Each line predicts from the one above: two lines, swapped every line,
     /// each `width + 2` long with a guard value at either end.
     lines: Vec<i32>,
@@ -234,7 +240,13 @@ struct Band<'a> {
 }
 
 impl<'a> Band<'a> {
-    fn new(data: &'a [u8], width: usize, predicts: bool, rounded_mask: i32) -> Self {
+    pub(super) fn new(
+        data: &'a [u8],
+        width: usize,
+        height: usize,
+        predicts: bool,
+        rounded_mask: i32,
+    ) -> Self {
         let rounded_bits = if rounded_mask > 0 {
             let mut bits = 1;
             if rounded_mask & !1 != 0 {
@@ -249,6 +261,7 @@ impl<'a> Band<'a> {
         Self {
             bits: Bits::new(data),
             width,
+            height,
             lines: vec![0; 2 * (width + 2)],
             column_k: vec![0; if predicts { 0 } else { width }],
             predicts,
@@ -260,8 +273,30 @@ impl<'a> Band<'a> {
         }
     }
 
+    /// A C-RAW band's quantisation step moves by a coded amount before each
+    /// line: a Golomb–Rice code whose prefix escapes at 23 to eight bits.
+    pub(super) fn update_q(&mut self, q: &mut i32, k: &mut i32) -> Result<()> {
+        let prefix = self.bits.zeros()?;
+        let code = if prefix >= 23 {
+            self.bits.bits(8)
+        } else if *k > 0 {
+            self.bits.bits(*k as u32) | prefix << *k
+        } else {
+            prefix
+        };
+        *q = q.wrapping_add(signed(code));
+        *k = next_k(*k, code, 0);
+        if *k > 7 {
+            return Err("a CRX quantisation code out of range".into());
+        }
+        Ok(())
+    }
+
     /// Decode the next line into `out`, `width` values.
-    fn decode_line(&mut self, out: &mut [i32]) -> Result<()> {
+    pub(super) fn decode_line(&mut self, out: &mut [i32]) -> Result<()> {
+        if self.line >= self.height {
+            return Err("a CRX band read past its last line".into());
+        }
         let stride = self.width + 2;
         // The line above is `previous`, the one being written `current`; they
         // swap places every line.
@@ -877,18 +912,32 @@ fn rest_of_run(state: &mut RunState, mut run: usize, room: usize) -> Result<usiz
     Ok(run)
 }
 
-/// One plane of one tile: where its coded bytes are and how it is coded.
-struct PlaneTile {
-    tile_row: usize,
-    tile_column: usize,
-    plane: usize,
-    data_start: usize,
-    data_size: usize,
-    predicts: bool,
-    rounded_mask: i32,
+/// One coded subband of one plane of one tile: where its bytes are and how
+/// it is coded. A lossless image has one per plane; C-RAW has ten.
+#[derive(Debug, Clone)]
+pub(super) struct SubbandData {
+    pub(super) data_start: usize,
+    pub(super) data_size: usize,
+    /// Whether the band updates its quantisation step line by line.
+    pub(super) updates_q: bool,
+    pub(super) q: i32,
 }
 
-/// The tile layout and every plane's stream, from the sample's headers.
+/// One plane of one tile.
+#[derive(Debug, Clone)]
+pub(super) struct PlaneTile {
+    pub(super) tile_row: usize,
+    pub(super) tile_column: usize,
+    pub(super) plane: usize,
+    /// Which sides have a neighbouring tile, as [`wavelet::LEFT`] and the rest.
+    pub(super) neighbours: u8,
+    /// Whether the first (or only) subband predicts from the line above.
+    pub(super) predicts: bool,
+    pub(super) rounded_mask: i32,
+    pub(super) subbands: Vec<SubbandData>,
+}
+
+/// The tile layout and every plane's streams, from the sample's headers.
 fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usize>, Vec<usize>)> {
     let (plane_width, plane_height) = (header.width as usize / 2, header.height as usize / 2);
     let (tile_width, tile_height) = (
@@ -918,6 +967,10 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
             }
         })
         .collect();
+    if widths.iter().chain(&heights).any(|side| *side < 22) {
+        return Err("a CRX edge tile too small".into());
+    }
+    let subband_count = 3 * usize::from(header.levels) + 1;
 
     let headers = sample
         .get(..header.header_size as usize)
@@ -945,6 +998,25 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
         };
         at += usize::from(size) + 4;
 
+        let (row, column) = (tile / columns, tile % columns);
+        let mut neighbours = 0;
+        if columns > 1 {
+            if column + 1 < columns {
+                neighbours |= wavelet::RIGHT;
+            }
+            if column > 0 {
+                neighbours |= wavelet::LEFT;
+            }
+        }
+        if rows > 1 {
+            if row + 1 < rows {
+                neighbours |= wavelet::BOTTOM;
+            }
+            if row > 0 {
+                neighbours |= wavelet::TOP;
+            }
+        }
+
         let mut plane_offset = 0usize;
         for plane in 0..4 {
             let sign = be16(headers, at)?;
@@ -958,35 +1030,59 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
             let plane_size = be32(headers, at + 4)? as usize;
             let rounded = (flags >> 1) & 3;
             let predicts = flags & 8 != 0;
-            if rounded != 0 && !predicts {
-                return Err("a rounded CRX plane that does not predict".into());
+            if rounded != 0 && (!predicts || header.levels > 0) {
+                return Err("a rounded CRX plane that cannot be".into());
             }
             at += 12;
 
-            // One subband for a lossless image.
-            let sign = be16(headers, at)?;
-            let size = be16(headers, at + 2)?;
-            let band_size = be32(headers, at + 4)? as usize;
-            let data_size = match (sign, size) {
-                (0xff03, 8) => band_size.checked_sub((be32(headers, at + 8)? & 0x7ffff) as usize),
-                (0xff13, 16) => band_size.checked_sub(usize::from(be16(headers, at + 16)?)),
-                _ => return Err("a CRX subband header that is not one".into()),
+            let start =
+                header.header_size as usize + tile_offset + qp_size + extra_size + plane_offset;
+            let mut band_offset = 0usize;
+            let mut subbands = Vec::with_capacity(subband_count);
+            for band in 0..subband_count {
+                let sign = be16(headers, at)?;
+                let size = be16(headers, at + 2)?;
+                let band_size = be32(headers, at + 4)? as usize;
+                let number = *headers.get(at + 8).ok_or("a CRX header cut short")? >> 4;
+                if usize::from(number) != band {
+                    return Err("CRX subbands out of order".into());
+                }
+                let (data_size, updates_q, q) = match (sign, size) {
+                    (0xff03, 8) => {
+                        let bits = be32(headers, at + 8)?;
+                        (
+                            band_size.checked_sub((bits & 0x7ffff) as usize),
+                            bits & 0x800_0000 != 0,
+                            ((bits >> 19) & 0xff) as i32,
+                        )
+                    }
+                    (0xff13, 16) => {
+                        return Err(
+                            "a CRX image with per-tile quantisation (a newer body's C-RAW), \
+                             which this decoder does not read yet"
+                                .into(),
+                        );
+                    }
+                    _ => return Err("a CRX subband header that is not one".into()),
+                };
+                subbands.push(SubbandData {
+                    data_start: start + band_offset,
+                    data_size: data_size.ok_or("a CRX subband smaller than its own tail")?,
+                    updates_q,
+                    q,
+                });
+                band_offset += band_size;
+                at += usize::from(size) + 4;
             }
-            .ok_or("a CRX subband smaller than its own tail")?;
-            at += usize::from(size) + 4;
 
             found.push(PlaneTile {
-                tile_row: tile / columns,
-                tile_column: tile % columns,
+                tile_row: row,
+                tile_column: column,
                 plane,
-                data_start: header.header_size as usize
-                    + tile_offset
-                    + qp_size
-                    + extra_size
-                    + plane_offset,
-                data_size,
+                neighbours,
                 predicts,
                 rounded_mask: if rounded != 0 { 1 << (rounded - 1) } else { 0 },
+                subbands,
             });
             plane_offset += plane_size;
         }
@@ -995,13 +1091,63 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
     Ok((found, widths, heights))
 }
 
-/// Decode a lossless CRX sample into the whole sensor's mosaic, `width ×
-/// height` values row by row.
+/// The coded bytes of one subband, or `None` when it holds none.
+fn band_bytes<'a>(sample: &'a [u8], band: &SubbandData) -> Result<Option<&'a [u8]>> {
+    if band.data_size == 0 {
+        return Ok(None);
+    }
+    let end = band
+        .data_start
+        .checked_add(band.data_size)
+        .ok_or("a CRX subband past the end of its sample")?;
+    Ok(Some(
+        sample
+            .get(band.data_start..end)
+            .ok_or("a CRX subband past the end of its sample")?,
+    ))
+}
+
+/// One plane of one tile, decoded to signed values around the middle of the
+/// range, `width × height` row by row.
+fn decode_plane_tile(
+    header: &Cmp1,
+    sample: &[u8],
+    piece: &PlaneTile,
+    width: usize,
+    height: usize,
+    mut emit: impl FnMut(&[i32]),
+) -> Result<()> {
+    if header.levels == 0 {
+        let Some(data) = band_bytes(sample, &piece.subbands[0])? else {
+            // A plane with no data is all zero, which is the middle value.
+            let zeros = vec![0; width];
+            (0..height).for_each(|_| emit(&zeros));
+            return Ok(());
+        };
+        let mut band = Band::new(data, width, height, piece.predicts, piece.rounded_mask);
+        let mut line = vec![0i32; width];
+        for _ in 0..height {
+            band.decode_line(&mut line)?;
+            emit(&line);
+        }
+        Ok(())
+    } else {
+        wavelet::decode(header, sample, piece, width, height, emit)
+    }
+}
+
+/// Decode a CRX sample into the whole sensor's mosaic, `width × height`
+/// values row by row.
 pub(crate) fn decode(header: &Cmp1, sample: &[u8]) -> Result<Vec<u16>> {
-    if header.levels != 0 || header.encoding != 0 {
-        return Err(
-            "a C-RAW (lossy, wavelet-coded) CR3, which this decoder does not read yet".into(),
-        );
+    if header.encoding != 0 {
+        return Err(format!(
+            "a CRX image of encoding {}, which this decoder does not read",
+            header.encoding
+        )
+        .into());
+    }
+    if header.levels > 3 {
+        return Err("a CRX image of more than three wavelet levels".into());
     }
     if header.planes != 4 || header.bits == 0 || header.bits > 14 {
         return Err("a CRX image that is not a four-plane Bayer mosaic".into());
@@ -1022,21 +1168,14 @@ pub(crate) fn decode(header: &Cmp1, sample: &[u8]) -> Result<Vec<u16>> {
                 let (tile_width, tile_height) =
                     (widths[piece.tile_column], heights[piece.tile_row]);
                 scope.spawn(move || -> Result<Vec<u16>> {
-                    let mut out = vec![0u16; tile_width * tile_height];
-                    if piece.data_size == 0 {
-                        return Ok(out);
-                    }
-                    let data = sample
-                        .get(piece.data_start..piece.data_start + piece.data_size)
-                        .ok_or("a CRX plane past the end of its sample")?;
-                    let mut band = Band::new(data, tile_width, piece.predicts, piece.rounded_mask);
-                    let mut line = vec![0i32; tile_width];
-                    for row in out.chunks_exact_mut(tile_width) {
-                        band.decode_line(&mut line)?;
-                        for (value, coded) in row.iter_mut().zip(&line) {
-                            *value = median.wrapping_add(*coded).clamp(0, top) as u16;
-                        }
-                    }
+                    let mut out = Vec::with_capacity(tile_width * tile_height);
+                    decode_plane_tile(header, sample, piece, tile_width, tile_height, |line| {
+                        out.extend(
+                            line[..tile_width]
+                                .iter()
+                                .map(|coded| median.wrapping_add(*coded).clamp(0, top) as u16),
+                        );
+                    })?;
                     Ok(out)
                 })
             })
@@ -1131,7 +1270,7 @@ mod tests {
             } else {
                 0
             };
-            let mut band = Band::new(&data, width, predicts, mask);
+            let mut band = Band::new(&data, width, 8, predicts, mask);
             let mut line = vec![0; width];
             for _ in 0..6 {
                 if band.decode_line(&mut line).is_err() {

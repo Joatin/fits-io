@@ -9,6 +9,7 @@
 
 mod container;
 mod crx;
+mod wavelet;
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
