@@ -25,7 +25,25 @@ All notable changes to raw-mosaic are recorded here. The format follows
     is refused with a reason.
   * On an EOS 90D frame it decodes in about 0.11–0.16 s lossless and 0.33 s
     C-RAW (release, an M-series Mac), against LibRaw's 0.35 s lossless.
-* A small TIFF reader inside the crate, shared by the decoders to come.
+* **`cr2::Cr2`, a pure-Rust decoder for Canon's CR2.** It reads the TIFF, EXIF
+  and Canon's maker notes, decodes the raw image's lossless JPEG and lays its
+  samples out slice by slice.
+  * **Bit for bit LibRaw's mosaic, crop, pattern and black level** on four
+    public CC0 samples — EOS 1000D (12-bit), 600D, 6D and 80D (hashes in
+    `tests/cr2_public.rs`).
+  * A CR2 does not record where its light-sensitive area starts or which
+    colour it starts on, so both come from a table of 28 Canon CR2 sensor
+    layouts: LibRaw 0.21.3's numbers, taken as data. A 600D's readout starts
+    on green, which the table's odd margin says and the pixels confirm. A
+    readout size the table does not know is refused with a reason.
+  * The white level is the readout's own range (16383 for fourteen bits).
+    LibRaw reports a per-camera clipping level from its colour tables
+    instead; the shift onto sixteen bits is the same either way.
+  * sRAW and mRAW are refused: they hold a demosaiced image, not the mosaic.
+  * A file cut short is an error, not zeros.
+* A lossless JPEG decoder (ITU T.81 process 14), written from the standard,
+  for CR2 now and DNG later.
+* A small TIFF reader inside the crate, shared by the decoders.
 * `tests/cr3_public.rs` checks the public CC0 samples against LibRaw's hashes,
   committed; the samples themselves are fetched by hand.
 * `tests/cr3_samples.rs` compares every CR3 in `RAW_MOSAIC_SAMPLES` with the

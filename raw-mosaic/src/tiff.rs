@@ -154,6 +154,26 @@ impl<'a> Ifd<'a> {
         self.tiff.data.get(start..start.checked_add(length)?)
     }
 
+    /// The IFD a pointer tag (EXIF's `0x8769`) points at.
+    pub(crate) fn pointed(&self, tag: u16) -> Option<Ifd<'a>> {
+        let offset = usize::try_from(self.integer(tag)?).ok()?;
+        self.tiff.ifd(offset).ok()
+    }
+
+    /// The IFD that is a tag's value itself, where it starts in the block:
+    /// a maker note whose offsets count from the block's start, as Canon's
+    /// do in a CR2.
+    pub(crate) fn embedded(&self, tag: u16) -> Option<Ifd<'a>> {
+        let entry = self.entry(tag)?;
+        let length = entry.width()? * entry.count as usize;
+        let start = if length <= 4 {
+            entry.field
+        } else {
+            self.tiff.u32_at(entry.field)? as usize
+        };
+        self.tiff.ifd(start).ok()
+    }
+
     /// A text value, cut at its first NUL and trimmed.
     pub(crate) fn ascii(&self, tag: u16) -> Option<String> {
         let entry = self.entry(tag)?;

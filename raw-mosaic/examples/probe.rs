@@ -31,7 +31,43 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .and_then(|at| rest.get(at + 1))
         .map(PathBuf::from);
     let start = Instant::now();
-    let mut readout = Cr3.read(&path, pixels)?;
+    let cr2 = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cr2"));
+    if cr2 && rest.iter().any(|arg| arg == "--whole") {
+        let (width, height, whole) = raw_mosaic::cr2::whole_readout(&path)?;
+        println!(
+            "whole {width}x{height} full_fnv1a64 = \"{:016x}\"",
+            fnv1a64(&whole)
+        );
+        // Each 2x2 position's mean, and how alike neighbouring positions are.
+        let mut sums = [0f64; 4];
+        let mut diffs = [0f64; 2];
+        let mut n = 0f64;
+        for y in ((height / 4) & !1..3 * height / 4).step_by(2) {
+            for x in ((width / 4) & !1..3 * width / 4).step_by(2) {
+                let v = |dy: usize, dx: usize| f64::from(whole[(y + dy) * width + x + dx]);
+                for (i, (dy, dx)) in [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().enumerate() {
+                    sums[i] += v(dy, dx);
+                }
+                diffs[0] += (v(0, 0) - v(1, 1)).abs();
+                diffs[1] += (v(0, 1) - v(1, 0)).abs();
+                n += 1.0;
+            }
+        }
+        println!(
+            "position means {:?}; |(0,0)-(1,1)| {:.1}  |(0,1)-(1,0)| {:.1}",
+            sums.map(|s| (s / n).round()),
+            diffs[0] / n,
+            diffs[1] / n
+        );
+    }
+    let mut readout = if cr2 {
+        raw_mosaic::cr2::Cr2.read(&path, pixels)?
+    } else {
+        Cr3.read(&path, pixels)?
+    };
     let elapsed = start.elapsed();
     let mosaic = readout.mosaic.take();
     println!("{readout:#?}");

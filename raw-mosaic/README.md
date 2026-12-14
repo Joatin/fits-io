@@ -12,6 +12,10 @@ exposure — behind one decoder trait.
   area (6984 × 4660 on an EOS 90D, the frame an ASIAIR writes), the black level
   the masked border's, and the clock carries EXIF's UTC offset and sub-seconds.
   Bit for bit what LibRaw reads, on every sample tried.
+* `cr2::Cr2`: Canon's CR2, read in pure Rust: the TIFF, EXIF and Canon's maker
+  notes, and the slices of lossless JPEG. The crop and the colour pattern come
+  from a table of Canon's CR2 sensor layouts (LibRaw's numbers); sRAW and mRAW
+  are refused, being no mosaic. Bit for bit what LibRaw reads.
 * `dng::write_dng` (feature `dng-writer`): a minimal DNG writer, so a test can
   hand a decoder a real file without committing one.
 
