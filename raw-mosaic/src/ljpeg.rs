@@ -12,14 +12,14 @@ use crate::Result;
 
 /// A Huffman table as a 16-bit lookup: for every 16-bit window of the
 /// stream, the code's length and the size category it stands for.
-struct Huffman {
+pub(crate) struct Huffman {
     lookup: Vec<(u8, u8)>,
 }
 
 impl Huffman {
     /// From a `DHT` table's sixteen counts and its symbols, the canonical
     /// codes T.81 Annex C assigns.
-    fn new(counts: &[u8; 16], symbols: &[u8]) -> Result<Self> {
+    pub(crate) fn new(counts: &[u8; 16], symbols: &[u8]) -> Result<Self> {
         let mut lookup = vec![(0u8, 0u8); 1 << 16];
         let mut code: u32 = 0;
         let mut next = 0;
@@ -41,6 +41,14 @@ impl Huffman {
             code <<= 1;
         }
         Ok(Self { lookup })
+    }
+}
+
+impl Huffman {
+    /// The code at the front of a 16-bit window: its length (0 for none)
+    /// and its symbol.
+    pub(crate) fn code(&self, window: u32) -> (u8, u8) {
+        self.lookup[window as usize & 0xffff]
     }
 }
 

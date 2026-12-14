@@ -41,6 +41,25 @@ All notable changes to raw-mosaic are recorded here. The format follows
     instead; the shift onto sixteen bits is the same either way.
   * sRAW and mRAW are refused: they hold a demosaiced image, not the mosaic.
   * A file cut short is an error, not zeros.
+* **`nef::Nef`, a pure-Rust decoder for Nikon's NEF.** It reads the raw image's
+  sub-IFD, EXIF and Nikon's maker notes, and decodes the compressed kinds —
+  each photosite predicted from the one two to its left and Huffman coded from
+  six fixed tables, a lossy file then passed through its linearisation curve
+  (and switching tables at the row the maker notes name) — and sixteen-bit
+  uncompressed images.
+  * **Bit for bit LibRaw's mosaic, crop, pattern and black level** on five
+    public CC0 samples: D5300 14-bit lossy, D5100 14-bit lossless and
+    uncompressed, Z 6 14-bit lossless and D750 12-bit lossless (hashes in
+    `tests/nef_public.rs`).
+  * The black level is the maker notes', quartered for a twelve-bit coded
+    image as LibRaw quarters it, and known on a header read.
+  * Columns some bodies record past the image (44 on a D5100) are cut by
+    model, with LibRaw's numbers, as for CR2.
+  * The camera is `Nikon` and `D5300`, as LibRaw names it, not EXIF's
+    `NIKON CORPORATION` and `NIKON D5300`, so the FITS header's `INSTRUME`
+    is unchanged.
+  * Packed uncompressed layouts, sRAW and the "High Efficiency" codec are
+    refused with a reason.
 * A lossless JPEG decoder (ITU T.81 process 14), written from the standard,
   for CR2 now and DNG later.
 * A small TIFF reader inside the crate, shared by the decoders.

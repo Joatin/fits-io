@@ -63,8 +63,14 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             diffs[1] / n
         );
     }
+    let nef = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("nef"));
     let mut readout = if cr2 {
         raw_mosaic::cr2::Cr2.read(&path, pixels)?
+    } else if nef {
+        raw_mosaic::nef::Nef.read(&path, pixels)?
     } else {
         Cr3.read(&path, pixels)?
     };

@@ -16,6 +16,11 @@ exposure — behind one decoder trait.
   notes, and the slices of lossless JPEG. The crop and the colour pattern come
   from a table of Canon's CR2 sensor layouts (LibRaw's numbers); sRAW and mRAW
   are refused, being no mosaic. Bit for bit what LibRaw reads.
+* `nef::Nef`: Nikon's NEF, read in pure Rust: lossless and lossy Huffman
+  coding through the linearisation curve, and sixteen-bit uncompressed. The
+  black level comes from the maker notes, so a header read knows it. Packed
+  uncompressed layouts, sRAW and the "High Efficiency" codec are refused. Bit
+  for bit what LibRaw reads.
 * `dng::write_dng` (feature `dng-writer`): a minimal DNG writer, so a test can
   hand a decoder a real file without committing one.
 

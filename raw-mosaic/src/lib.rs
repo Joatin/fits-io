@@ -9,7 +9,7 @@
 //! `fits-io`'s `raw` feature turns one into the FITS frame an ASIAIR would
 //! have written — is the reader's business.
 //!
-//! The decoders written here, one module each: [`cr3`] and [`cr2`] so far.
+//! The decoders written here, one module each: [`cr3`], [`cr2`] and [`nef`] so far.
 //!
 //! With the `dng-writer` feature, [`dng`] writes a minimal DNG, so a test can
 //! hand a decoder a real file without committing one.
@@ -29,6 +29,7 @@ pub mod cr3;
 #[cfg(feature = "dng-writer")]
 pub mod dng;
 mod ljpeg;
+pub mod nef;
 mod tiff;
 
 /// What a decoder read out of one raw file, before anything touched it.
