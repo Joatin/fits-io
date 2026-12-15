@@ -6,6 +6,8 @@ All notable changes to raw-mosaic are recorded here. The format follows
 
 ## [Unreleased]
 
+To be released as 0.1.1: everything below is added beside 0.1.0's API.
+
 ### Added
 
 * **`cr3::Cr3`, a pure-Rust decoder for Canon's CR3, lossless and C-RAW.** It
@@ -99,9 +101,13 @@ All notable changes to raw-mosaic are recorded here. The format follows
     data.
   * EXIF fields in the main IFD itself are read where EXIF has none: the
     Raspberry Pi's ISO 100, which LibRaw does not report.
-  * Linear (demosaiced) DNGs, lossy JPEG, JPEG XL, deflate, floating point,
-    more than one sample a photosite and any pattern other than 2×2 red, green
-    and blue are refused with a reason.
+  * A monochrome sensor's DNG — linear raw of one sample a photosite, as a
+    Leica Monochrom and `write_dng` with no pattern store it — reads with no
+    pattern, as LibRaw reads it (checked against LibRaw on a frame from
+    `write_dng`; no public Monochrom sample yet).
+  * Linear DNGs of three samples (demosaiced), lossy JPEG, JPEG XL, deflate,
+    floating point, more than one sample a photosite and any pattern other
+    than 2×2 red, green and blue are refused with a reason.
 * A lossless JPEG decoder (ITU T.81 process 14), written from the standard,
   for CR2, ARW and DNG.
 * A small TIFF reader inside the crate, shared by the decoders.

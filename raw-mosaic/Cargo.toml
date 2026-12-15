@@ -1,7 +1,7 @@
 [package]
 name = "raw-mosaic"
 edition = "2024"
-version = "0.1.0"
+version = "0.1.1"
 description = "A camera raw file's sensor readout — the mosaic as the camera read it out, with its pattern, levels and exposure — behind one decoder trait."
 keywords = ["raw", "camera", "bayer", "astrophotography", "dng"]
 readme = "README.md"

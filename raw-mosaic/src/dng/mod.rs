@@ -8,10 +8,12 @@
 //! sub-IFDs in order — that is a full-resolution colour mosaic, as LibRaw
 //! picks it. Each level tag is the raw image's own, else the main IFD's.
 //!
-//! What is read: a 2×2 RGB mosaic, one sample a photosite, of up to sixteen
-//! bits, uncompressed or in lossless JPEG. What is refused, with the reason: a
-//! linear (already demosaiced) DNG, lossy JPEG, JPEG XL, deflate, floating
-//! point, and any pattern that is not 2×2 red, green and blue.
+//! What is read: a 2×2 RGB mosaic, or a monochrome sensor's linear raw (one
+//! sample a photosite, read with no pattern, as LibRaw reads it), of up to
+//! sixteen bits, uncompressed or in lossless JPEG. What is refused, with the
+//! reason: a linear DNG of three samples (already demosaiced), lossy JPEG,
+//! JPEG XL, deflate, floating point, and any pattern that is not 2×2 red,
+//! green and blue.
 //!
 //! Where it differs from LibRaw 0.21.3, on purpose: the black level is the
 //! tags' exact value, where LibRaw truncates rationals to whole numbers; and
@@ -70,7 +72,7 @@ mod tag {
 }
 
 /// TIFF's photometric interpretation for a colour mosaic, and for DNG's
-/// already-demosaiced "linear raw".
+/// "linear raw": a monochrome sensor's readout, or a picture demosaiced.
 const CFA: i64 = 32803;
 const LINEAR_RAW: i64 = 34892;
 
@@ -108,7 +110,8 @@ struct RawImage {
     piece_width: usize,
     piece_height: usize,
     pieces: Vec<Piece>,
-    pattern: [u8; 4],
+    /// The 2×2 colour pattern; `None` for a monochrome sensor.
+    pattern: Option<[u8; 4]>,
     /// Left, top, width and height of the light-sensitive area.
     active: (usize, usize, usize, usize),
     /// What each coded value means: `None` for itself.
@@ -290,17 +293,21 @@ fn raw_image(tiff: &Tiff) -> Result<(RawImage, Metadata)> {
                 && size_ok(tag::HEIGHT)
         })
         .ok_or("a DNG with no raw image")?;
-    if raw.integer(tag::PHOTOMETRIC) == Some(LINEAR_RAW) {
+    // Linear raw of one sample a photosite is a monochrome sensor's readout,
+    // as a Leica Monochrom and this crate's own writer store it; of three,
+    // it is a picture already demosaiced.
+    let linear = raw.integer(tag::PHOTOMETRIC) == Some(LINEAR_RAW);
+    let samples = raw.integer(tag::SAMPLES).unwrap_or(1);
+    if linear && samples != 1 {
         return Err("a linear DNG: demosaiced already, it holds no mosaic".into());
     }
-    let samples = raw.integer(tag::SAMPLES).unwrap_or(1);
     if samples != 1 {
         return Err(format!("a DNG mosaic of {samples} samples a photosite").into());
     }
     if raw.integer(tag::SAMPLE_FORMAT).unwrap_or(1) == 3 {
         return Err("a DNG of floating-point samples".into());
     }
-    if raw.integer(tag::CFA_LAYOUT).unwrap_or(1) != 1 {
+    if !linear && raw.integer(tag::CFA_LAYOUT).unwrap_or(1) != 1 {
         return Err("a DNG mosaic that is not a rectangular grid".into());
     }
     let width = number(raw, tag::WIDTH, "width")?;
@@ -322,7 +329,11 @@ fn raw_image(tiff: &Tiff) -> Result<(RawImage, Metadata)> {
         other => return Err(format!("a DNG of compression {other}").into()),
     };
     let (piece_width, piece_height, pieces) = pieces(raw, width, height)?;
-    let pattern = pattern(level(raw, main, &[tag::CFA_PATTERN]))?;
+    let pattern = if linear {
+        None
+    } else {
+        Some(pattern(level(raw, main, &[tag::CFA_PATTERN]))?)
+    };
 
     let active = match raw.integers(tag::ACTIVE_AREA).as_deref() {
         Some(&[top, left, bottom, right]) => {
@@ -652,7 +663,7 @@ impl RawDecoder for Dng {
         Ok(Readout {
             width,
             height,
-            pattern: Some(pattern_at(image.pattern, left, top)),
+            pattern: image.pattern.map(|pattern| pattern_at(pattern, left, top)),
             white_level: image.white_level,
             black_level: Some(image.black_level),
             make: meta.make,
@@ -725,7 +736,7 @@ mod tests {
             piece_width: width,
             piece_height: 2,
             pieces: Vec::new(),
-            pattern: [0, 1, 1, 2],
+            pattern: Some([0, 1, 1, 2]),
             active: (0, 0, width, 2),
             curve: None,
             white_level: (1 << bits) - 1,
@@ -834,12 +845,19 @@ mod round_trip {
         );
     }
 
+    /// A monochrome frame is written as one-sample linear raw, and reads
+    /// back as a readout with no pattern, as LibRaw reads it.
     #[test]
-    fn a_dng_with_no_mosaic_is_refused_with_its_reason() {
+    fn a_written_monochrome_dng_reads_back_with_no_pattern() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mono.dng");
-        write_dng(&path, &frame(&[0; 8], None)).unwrap();
-        let error = Dng.read(&path, false).unwrap_err().to_string();
-        assert!(error.contains("linear DNG"), "{error}");
+        let mosaic: Vec<u16> = (0..8).map(|i| 2048 + i * 700).collect();
+        write_dng(&path, &frame(&mosaic, None)).unwrap();
+        let read = Dng.read(&path, true).unwrap();
+        assert_eq!(read.pattern, None);
+        assert_eq!(read.mosaic.as_deref(), Some(&mosaic[..]));
+        assert_eq!(read.black_level, Some(2048.0));
+        let header = Dng.read(&path, false).unwrap();
+        assert_eq!(header.pattern, None);
     }
 }

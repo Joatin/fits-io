@@ -30,8 +30,9 @@ exposure — behind one decoder trait.
 * `dng::Dng`: Adobe's DNG, read in pure Rust: lossless JPEG or uncompressed
   tiles and strips, through the linearisation table, cropped to the active
   area, the black level from the DNG's own tags. Adobe's converter, cameras'
-  own DNGs, phones and the Raspberry Pi HQ camera all read; linear, lossy,
-  JPEG XL, deflate and floating-point DNGs are refused. Bit for bit what
+  own DNGs, phones, the Raspberry Pi HQ camera and monochrome sensors' DNGs
+  all read; demosaiced linear, lossy, JPEG XL, deflate and floating-point
+  DNGs are refused. Bit for bit what
   LibRaw reads.
 * `dng::write_dng` (feature `dng-writer`): a minimal DNG writer, so a test can
   hand a decoder a real file without committing one.
