@@ -21,6 +21,12 @@ exposure — behind one decoder trait.
   black level comes from the maker notes, so a header read knows it. Packed
   uncompressed layouts, sRAW and the "High Efficiency" codec are refused. Bit
   for bit what LibRaw reads.
+* `arw::Arw`: Sony's ARW, read in pure Rust: the lossy compressed blocks
+  through their tone curve, sixteen-bit uncompressed, and lossless JPEG tiles.
+  The black level comes from the raw IFD or Sony's scrambled SR2 block,
+  unscrambled here, and the sensor temperature from the maker notes. Packed
+  layouts, the DSLR-A100's first ARW and pixel-shift ARQ are refused. Bit for
+  bit what LibRaw reads.
 * `dng::write_dng` (feature `dng-writer`): a minimal DNG writer, so a test can
   hand a decoder a real file without committing one.
 

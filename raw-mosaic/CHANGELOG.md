@@ -60,8 +60,28 @@ All notable changes to raw-mosaic are recorded here. The format follows
     is unchanged.
   * Packed uncompressed layouts, sRAW and the "High Efficiency" codec are
     refused with a reason.
+* **`arw::Arw`, a pure-Rust decoder for Sony's ARW.** It reads the raw image's
+  sub-IFD, EXIF, Sony's maker notes and its SR2 private block, and decodes
+  all three ways Sony stores the image: the lossy compressed blocks (sixteen
+  photosites of a colour from their least and greatest value and seven-bit
+  steps, then the raw IFD's tone curve), sixteen-bit uncompressed, and the
+  lossless kind's 512 × 512 tiles of lossless JPEG.
+  * **Bit for bit LibRaw's mosaic, crop, pattern, black level and sensor
+    temperature** on four public CC0 samples: ILCE-7M3 compressed and
+    uncompressed, ILCE-7M4 lossless and NEX-6 compressed (hashes in
+    `tests/arw_public.rs`).
+  * The black level is the raw IFD's where recent bodies give it, else the
+    SR2 block's: a block Sony scrambles with a key-driven pad, unscrambled
+    here. It is known on a header read.
+  * The sensor temperature comes from a maker note behind Sony's byte cipher,
+    read as a signed byte: LibRaw reads it unsigned, so a sub-zero night
+    would differ — none of the samples is one.
+  * Columns some bodies record past the image (24 on an ILCE-7M3) are cut by
+    raw width and model, with LibRaw's numbers, as for CR2 and NEF.
+  * Packed layouts, the DSLR-A100's first ARW and pixel-shift ARQ files are
+    refused with a reason.
 * A lossless JPEG decoder (ITU T.81 process 14), written from the standard,
-  for CR2 now and DNG later.
+  for CR2 and ARW now and DNG later.
 * A small TIFF reader inside the crate, shared by the decoders.
 * `tests/cr3_public.rs` checks the public CC0 samples against LibRaw's hashes,
   committed; the samples themselves are fetched by hand.

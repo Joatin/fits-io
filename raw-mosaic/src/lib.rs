@@ -9,7 +9,7 @@
 //! `fits-io`'s `raw` feature turns one into the FITS frame an ASIAIR would
 //! have written — is the reader's business.
 //!
-//! The decoders written here, one module each: [`cr3`], [`cr2`] and [`nef`] so far.
+//! The decoders written here, one module each: [`cr3`], [`cr2`], [`nef`] and [`arw`] so far.
 //!
 //! With the `dng-writer` feature, [`dng`] writes a minimal DNG, so a test can
 //! hand a decoder a real file without committing one.
@@ -23,6 +23,7 @@ use chrono::{FixedOffset, NaiveDateTime};
 /// What a decoder's read returns: a readout, or why there is none.
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+pub mod arw;
 mod canon;
 pub mod cr2;
 pub mod cr3;
