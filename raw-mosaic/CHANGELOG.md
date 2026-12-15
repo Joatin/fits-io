@@ -80,8 +80,30 @@ All notable changes to raw-mosaic are recorded here. The format follows
     raw width and model, with LibRaw's numbers, as for CR2 and NEF.
   * Packed layouts, the DSLR-A100's first ARW and pixel-shift ARQ files are
     refused with a reason.
+* **`dng::Dng`, a pure-Rust decoder for Adobe's DNG**, always built: the
+  `dng` module was the writer alone, behind `dng-writer`, which still gates
+  the writer. The raw image is the first full-size colour mosaic in IFD order,
+  as LibRaw picks it; its tiles or strips are lossless JPEG or uncompressed
+  (sixteen-bit words, or packed to any width up to sixteen bits), through the
+  linearisation table when there is one, cropped to `ActiveArea`.
+  * **Bit for bit LibRaw's mosaic, crop, pattern, white level and black level**
+    on five public CC0 samples, one of each kind of maker: Adobe's converter
+    (a Canon EOS 5D Mark III), Pentax K-3 and Leica M10 written by the camera,
+    the Raspberry Pi HQ camera and a Google Pixel 4a (hashes in
+    `tests/dng_public.rs`).
+  * The black level is the mean over `BlackLevelRepeatDim`'s pattern plus the
+    mean row and column deltas, at the tags' exact value: LibRaw truncates
+    rational levels to whole numbers, which none of the samples shows.
+  * The maker is named as LibRaw names it (`RICOH IMAGING COMPANY, LTD.` with
+    a `PENTAX K-3` is Pentax K-3), with LibRaw's table of company names as
+    data.
+  * EXIF fields in the main IFD itself are read where EXIF has none: the
+    Raspberry Pi's ISO 100, which LibRaw does not report.
+  * Linear (demosaiced) DNGs, lossy JPEG, JPEG XL, deflate, floating point,
+    more than one sample a photosite and any pattern other than 2×2 red, green
+    and blue are refused with a reason.
 * A lossless JPEG decoder (ITU T.81 process 14), written from the standard,
-  for CR2 and ARW now and DNG later.
+  for CR2, ARW and DNG.
 * A small TIFF reader inside the crate, shared by the decoders.
 * `tests/cr3_public.rs` checks the public CC0 samples against LibRaw's hashes,
   committed; the samples themselves are fetched by hand.

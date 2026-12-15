@@ -71,7 +71,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("arw"));
-    let mut readout = if arw {
+    let dng = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("dng"));
+    let mut readout = if dng {
+        raw_mosaic::dng::Dng.read(&path, pixels)?
+    } else if arw {
         raw_mosaic::arw::Arw.read(&path, pixels)?
     } else if cr2 {
         raw_mosaic::cr2::Cr2.read(&path, pixels)?

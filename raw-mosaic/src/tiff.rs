@@ -19,6 +19,8 @@ const UNDEFINED: u16 = 7;
 const SSHORT: u16 = 8;
 const SLONG: u16 = 9;
 const SRATIONAL: u16 = 10;
+const FLOAT: u16 = 11;
+const DOUBLE: u16 = 12;
 
 /// A TIFF block: the bytes every offset in it counts from, and their order.
 #[derive(Debug, Clone, Copy)]
@@ -114,8 +116,8 @@ impl Entry {
         Some(match self.kind {
             BYTE | ASCII | SBYTE | UNDEFINED => 1,
             SHORT | SSHORT => 2,
-            LONG | SLONG => 4,
-            RATIONAL | SRATIONAL => 8,
+            LONG | SLONG | FLOAT => 4,
+            RATIONAL | SRATIONAL | DOUBLE => 8,
             _ => return None,
         })
     }
@@ -214,6 +216,60 @@ impl<'a> Ifd<'a> {
     /// The first whole number of an entry.
     pub(crate) fn integer(&self, tag: u16) -> Option<i64> {
         self.integers(tag)?.first().copied()
+    }
+
+    /// Every value of a numeric entry as a real number, whatever its type: a
+    /// DNG's levels come as whole numbers, rationals or floats. A rational
+    /// with a zero denominator reads as zero.
+    pub(crate) fn reals(&self, tag: u16) -> Option<Vec<f64>> {
+        let entry = self.entry(tag)?;
+        let bytes = self.bytes(&entry)?;
+        let tiff = Tiff::with_order(bytes, self.tiff.big_endian);
+        let count = entry.count as usize;
+        let ratio = |numerator: f64, denominator: f64| {
+            if denominator == 0.0 {
+                0.0
+            } else {
+                numerator / denominator
+            }
+        };
+        Some(match entry.kind {
+            RATIONAL => (0..count)
+                .filter_map(|i| {
+                    let (n, d) = (tiff.u32_at(i * 8)?, tiff.u32_at(i * 8 + 4)?);
+                    Some(ratio(f64::from(n), f64::from(d)))
+                })
+                .collect(),
+            SRATIONAL => (0..count)
+                .filter_map(|i| {
+                    let (n, d) = (tiff.u32_at(i * 8)?, tiff.u32_at(i * 8 + 4)?);
+                    Some(ratio(f64::from(n as i32), f64::from(d as i32)))
+                })
+                .collect(),
+            FLOAT => (0..count)
+                .filter_map(|i| {
+                    tiff.u32_at(i * 4)
+                        .map(|bits| f64::from(f32::from_bits(bits)))
+                })
+                .collect(),
+            DOUBLE => (0..count)
+                .filter_map(|i| {
+                    let high = u64::from(tiff.u32_at(i * 8)?);
+                    let low = u64::from(tiff.u32_at(i * 8 + 4)?);
+                    let bits = if self.tiff.big_endian {
+                        high << 32 | low
+                    } else {
+                        low << 32 | high
+                    };
+                    Some(f64::from_bits(bits))
+                })
+                .collect(),
+            _ => self
+                .integers(tag)?
+                .into_iter()
+                .map(|value| value as f64)
+                .collect(),
+        })
     }
 
     /// The first value of a rational entry, as a number; `None` for a zero

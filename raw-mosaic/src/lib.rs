@@ -9,10 +9,11 @@
 //! `fits-io`'s `raw` feature turns one into the FITS frame an ASIAIR would
 //! have written — is the reader's business.
 //!
-//! The decoders written here, one module each: [`cr3`], [`cr2`], [`nef`] and [`arw`] so far.
+//! The decoders written here, one module each: [`cr3`], [`cr2`], [`nef`],
+//! [`arw`] and [`dng`].
 //!
-//! With the `dng-writer` feature, [`dng`] writes a minimal DNG, so a test can
-//! hand a decoder a real file without committing one.
+//! With the `dng-writer` feature, [`dng`] also writes a minimal DNG, so a test
+//! can hand a decoder a real file without committing one.
 #![deny(missing_docs)]
 
 use std::error::Error;
@@ -27,7 +28,6 @@ pub mod arw;
 mod canon;
 pub mod cr2;
 pub mod cr3;
-#[cfg(feature = "dng-writer")]
 pub mod dng;
 mod ljpeg;
 pub mod nef;

@@ -27,6 +27,12 @@ exposure — behind one decoder trait.
   unscrambled here, and the sensor temperature from the maker notes. Packed
   layouts, the DSLR-A100's first ARW and pixel-shift ARQ are refused. Bit for
   bit what LibRaw reads.
+* `dng::Dng`: Adobe's DNG, read in pure Rust: lossless JPEG or uncompressed
+  tiles and strips, through the linearisation table, cropped to the active
+  area, the black level from the DNG's own tags. Adobe's converter, cameras'
+  own DNGs, phones and the Raspberry Pi HQ camera all read; linear, lossy,
+  JPEG XL, deflate and floating-point DNGs are refused. Bit for bit what
+  LibRaw reads.
 * `dng::write_dng` (feature `dng-writer`): a minimal DNG writer, so a test can
   hand a decoder a real file without committing one.
 

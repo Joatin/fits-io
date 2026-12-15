@@ -1,5 +1,5 @@
 //! **Lossless JPEG** (ITU T.81, process 14: `SOF3`), as raw formats use it:
-//! CR2's sensor data, Sony's lossless ARW tiles, and DNG's tiles later.
+//! CR2's sensor data, Sony's lossless ARW tiles, and DNG's tiles and strips.
 //!
 //! Each sample is predicted from its decoded neighbours — the one to its
 //! left, above, or a mix, as the scan's predictor says — and the difference
