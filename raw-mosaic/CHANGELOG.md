@@ -4,7 +4,7 @@ All notable changes to raw-mosaic are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.2] - 2026-12-15
 
 ### Added
 
@@ -71,7 +71,7 @@ All notable changes to raw-mosaic are recorded here. The format follows
     black level is the masked border's, each colour's whole-number mean.
   * The clock keeps EXIF's sub-seconds and its UTC offset, which LibRaw drops.
   * The newer bodies' C-RAW (`CMP1` version 2, a quantisation table per tile)
-    is refused with a reason (read since: see above).
+    is refused with a reason (read since 0.1.2).
   * On an EOS 90D frame it decodes in about 0.11–0.16 s lossless and 0.33 s
     C-RAW (release, an M-series Mac), against LibRaw's 0.35 s lossless.
 * **`cr2::Cr2`, a pure-Rust decoder for Canon's CR2.** It reads the TIFF, EXIF
