@@ -35,7 +35,6 @@ mod tag {
     pub const NEW_SUBFILE_TYPE: u16 = 0x00fe;
     pub const WIDTH: u16 = 0x0100;
     pub const HEIGHT: u16 = 0x0101;
-    pub const BITS: u16 = 0x0102;
     pub const COMPRESSION: u16 = 0x0103;
     pub const STRIP_OFFSETS: u16 = 0x0111;
     pub const SAMPLES: u16 = 0x0115;
@@ -77,20 +76,21 @@ enum Layout {
     Words,
     /// Lossless JPEG tiles.
     Tiles,
+    /// The DSLR-A100's first ARW: Huffman-coded differences, column by
+    /// column from the right.
+    First,
     Unreadable(&'static str),
 }
 
 fn layout(raw: &RawImage) -> Layout {
     let pixels = raw.width * raw.height;
     match raw.compression {
+        FIRST_ARW => Layout::First,
         _ if raw.samples == 4 => {
             Layout::Unreadable("a pixel-shift ARQ: four images, not one mosaic")
         }
         32767 if raw.length == pixels => Layout::Compressed,
         32767 | 1 if raw.length == pixels * 2 => Layout::Words,
-        32767 if raw.length * 8 != pixels * raw.bits as usize => {
-            Layout::Unreadable("the DSLR-A100's first ARW, which this decoder does not read")
-        }
         32767 | 1 => Layout::Unreadable("a packed ARW, which this decoder does not read yet"),
         7 if raw.tiles.is_some() => Layout::Tiles,
         _ => Layout::Unreadable("an ARW of a compression this decoder does not know"),
@@ -110,7 +110,6 @@ struct Tiles {
 struct RawImage {
     width: usize,
     height: usize,
-    bits: u32,
     samples: i64,
     compression: i64,
     offset: u64,
@@ -121,9 +120,35 @@ struct RawImage {
     black_levels: Option<[u16; 4]>,
 }
 
+/// A compression of our own for the A100's first ARW, which says none.
+const FIRST_ARW: i64 = -1;
+
+/// The DSLR-A100's readout, as LibRaw takes it: 3881 columns of 2608 rows
+/// coded, of which the last row is not kept.
+const A100_READOUT: (usize, usize) = (3881, 2608);
+
 /// The raw image's sub-IFD: full size, not a preview.
 fn raw_image(tiff: &Tiff) -> Result<RawImage> {
     let ifd0 = tiff.first_ifd()?;
+    // The A100's first ARW has no raw IFD: where the sub-IFD pointer would
+    // be is where its coded data starts, as LibRaw reads it.
+    if ifd0.ascii(crate::canon::tag::MODEL).as_deref() == Some("DSLR-A100")
+        && ifd0.integer(tag::WIDTH) == Some(3872)
+        && let Some(offset) = ifd0.integer(tag::SUB_IFDS)
+    {
+        return Ok(RawImage {
+            width: A100_READOUT.0,
+            height: A100_READOUT.1,
+            samples: 1,
+            compression: FIRST_ARW,
+            offset: u64::try_from(offset)?,
+            length: 0,
+            tiles: None,
+            pattern: [1, 0, 2, 1],
+            curve: None,
+            black_levels: None,
+        });
+    }
     let offsets = ifd0
         .integers(tag::SUB_IFDS)
         .ok_or("an ARW with no sub-IFDs")?;
@@ -207,7 +232,6 @@ fn raw_image(tiff: &Tiff) -> Result<RawImage> {
     Ok(RawImage {
         width: usize::try_from(number(tag::WIDTH, "width")?)?,
         height: usize::try_from(number(tag::HEIGHT, "height")?)?,
-        bits: u32::try_from(raw.integer(tag::BITS).unwrap_or(12))?,
         samples: raw.integer(tag::SAMPLES).unwrap_or(1),
         compression: number(tag::COMPRESSION, "compression")?,
         offset,
@@ -474,6 +498,79 @@ fn decompress(
 
 /// Decode the lossless layout: tiles of lossless JPEG, each sample a 2×2
 /// square, laid into a `width × height` readout.
+/// The A100's code: the length of each difference, by its code — LibRaw's
+/// table, as (code length << 8 | difference length), shortest codes last.
+const FIRST_ARW_CODES: [u16; 18] = [
+    0xf11, 0xf10, 0xe0f, 0xd0e, 0xc0d, 0xb0c, 0xa0b, 0x90a, 0x809, 0x708, 0x607, 0x506, 0x405,
+    0x304, 0x303, 0x300, 0x202, 0x201,
+];
+
+/// Decode the A100's first ARW: from the rightmost column to the left,
+/// down each column's even rows then its odd ones, every value the running
+/// sum of Huffman-coded differences. `rows` of the `height` coded are kept.
+fn first_arw(data: &[u8], width: usize, height: usize, rows: usize) -> Result<Vec<u16>> {
+    // A lookup by the next fifteen bits, as LibRaw builds it.
+    let mut lookup = Vec::with_capacity(1 << 15);
+    for code in FIRST_ARW_CODES {
+        lookup.extend(std::iter::repeat_n(code, 32768 >> (code >> 8)));
+    }
+    let (mut buffer, mut held, mut next) = (0u32, 0i32, 0usize);
+    let mut fill = |buffer: &mut u32, held: &mut i32, count: i32| {
+        while *held < count && next < data.len() {
+            *buffer = (*buffer << 8) | u32::from(data[next]);
+            *held += 8;
+            next += 1;
+        }
+    };
+    let peek = |buffer: u32, held: i32, count: i32| -> u32 {
+        if held == 0 {
+            0
+        } else {
+            buffer.wrapping_shl((32 - held) as u32) >> (32 - count)
+        }
+    };
+    let mut out = vec![0u16; width * rows];
+    let mut sum: i32 = 0;
+    for column in (0..width).rev() {
+        let mut row = 0;
+        while row < height + 1 {
+            if row == height {
+                row = 1;
+            }
+            fill(&mut buffer, &mut held, 15);
+            let code = lookup[peek(buffer, held, 15) as usize];
+            held -= i32::from(code >> 8);
+            let length = i32::from(code & 0xff);
+            let difference = if length == 16 {
+                -32768
+            } else if length == 0 {
+                0
+            } else {
+                fill(&mut buffer, &mut held, length);
+                let bits = peek(buffer, held, length) as i32;
+                held -= length;
+                if bits & (1 << (length - 1)) == 0 {
+                    bits - ((1 << length) - 1)
+                } else {
+                    bits
+                }
+            };
+            if held < 0 {
+                return Err("an A100 ARW that ends in the middle of its image".into());
+            }
+            sum = sum.wrapping_add(difference);
+            if sum >> 12 != 0 {
+                return Err("an A100 ARW value out of its twelve bits".into());
+            }
+            if row < rows {
+                out[row * width + column] = sum as u16;
+            }
+            row += 2;
+        }
+    }
+    Ok(out)
+}
+
 fn untile(file: &mut File, tiles: &Tiles, width: usize, height: usize) -> Result<Vec<u16>> {
     let mut out = vec![0u16; width * height];
     let (mut top, mut left) = (0, 0);
@@ -599,6 +696,7 @@ impl RawDecoder for Arw {
                 let first = read_at(&mut file, tiles.offsets[0], tiles.counts[0].min(4096))?;
                 u32::from(ljpeg::frame(&first)?.bits)
             }
+            Layout::First => 12,
             _ => 14,
         };
         if !(12..=16).contains(&bits) {
@@ -629,7 +727,11 @@ impl RawDecoder for Arw {
             black.common = 0;
         }
 
-        let (crop_width, crop_height) = crop_size(&meta.model, raw.width, raw.height);
+        let (crop_width, crop_height) = if layout == Layout::First {
+            (raw.width, raw.height - 1)
+        } else {
+            crop_size(&meta.model, raw.width, raw.height)
+        };
         let area = (0, 0, crop_width, crop_height);
         let mosaic = if pixels {
             let full = match layout {
@@ -653,6 +755,10 @@ impl RawDecoder for Arw {
                         full.resize(raw.width * raw.height, 0);
                         full
                     }
+                }
+                Layout::First => {
+                    let data = read_at(&mut file, raw.offset, u64::MAX)?;
+                    first_arw(&data, raw.width, raw.height, crop_height)?
                 }
                 Layout::Unreadable(why) => return Err(why.into()),
             };

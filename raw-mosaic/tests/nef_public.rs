@@ -30,7 +30,7 @@ struct Sample {
     mosaic_fnv1a64: u64,
 }
 
-const SAMPLES: [Sample; 5] = [
+const SAMPLES: [Sample; 9] = [
     Sample {
         name: "nikon-d5300-8366.NEF",
         source: "https://raw.pixls.us/getfile.php/8366/nice/Nikon - D5300 - 14bit compressed (Lossy (type 2)) (3:2).NEF",
@@ -86,6 +86,50 @@ const SAMPLES: [Sample; 5] = [
         black: 150.0,
         mosaic_fnv1a64: 0x8591_25d7_4dda_641a,
     },
+    Sample {
+        name: "nikon-z6-3583.NEF",
+        source: "https://raw.pixls.us/getfile.php/3583/nice/Nikon - Z 6 - 12bit 12bit uncompressed (3:2).NEF",
+        sha256: "13c1ec5c2d020b3038d9cb660bc0e0b5a52cb9fe12561dec9ba0e9919e9cbee2",
+        kind: "12-bit uncompressed: packed, each row padded to sixteen bytes",
+        size: (6064, 4040),
+        pattern: [0, 1, 1, 2],
+        white: 4095,
+        black: 252.0,
+        mosaic_fnv1a64: 0x7e34_9d27_49e1_2274,
+    },
+    Sample {
+        name: "nikon-d700-2256.NEF",
+        source: "https://raw.pixls.us/getfile.php/2256/nice/Nikon - D700 - 12bit 12bit uncompressed (3:2).NEF",
+        sha256: "0831d8103a2f2275e479095a75a1217b49e1d415ced439f43c331eb3927f2675",
+        kind: "12-bit uncompressed, packed in strips, a left margin of two",
+        size: (4284, 2844),
+        pattern: [0, 1, 1, 2],
+        white: 4095,
+        black: 0.0,
+        mosaic_fnv1a64: 0x7a62_4c35_419d_8a73,
+    },
+    Sample {
+        name: "nikon-d200-824.nef",
+        source: "https://raw.pixls.us/getfile.php/824/nice/Nikon - D200 - 12bit 12bit uncompressed (3:2).nef",
+        sha256: "d468895b0b30a60d05a7f6468d69f2f15830dd49b2d82698b34245072a22e747",
+        kind: "12-bit uncompressed, packed, an odd margin moved on",
+        size: (3899, 2616),
+        pattern: [1, 0, 2, 1],
+        white: 4095,
+        black: 0.0,
+        mosaic_fnv1a64: 0x8437_a024_e3e6_3568,
+    },
+    Sample {
+        name: "nikon-d100-2996.NEF",
+        source: "https://raw.pixls.us/getfile.php/2996/nice/Nikon - D100 - 12bit 12bit compressed (Uncompressed) (3:2).NEF",
+        sha256: "1889abfd1ed64048c90b0c3384e1e0be9bbb021692249427e90848d5d1e9c8f0",
+        kind: "the D100's packing: a byte of nothing after every ten photosites",
+        size: (3037, 2024),
+        pattern: [1, 0, 2, 1],
+        white: 4095,
+        black: 0.0,
+        mosaic_fnv1a64: 0x5084_a8fe_b923_0223,
+    },
 ];
 
 fn fnv1a64(values: &[u16]) -> u64 {
@@ -102,7 +146,7 @@ fn fnv1a64(values: &[u16]) -> u64 {
 fn folder() -> Option<PathBuf> {
     let folder = std::env::var_os("RAW_MOSAIC_SAMPLES").map(PathBuf::from);
     if folder.is_none() {
-        eprintln!("RAW_MOSAIC_SAMPLES is not set: the public CR3 samples were not read");
+        eprintln!("RAW_MOSAIC_SAMPLES is not set: the public NEF samples were not read");
     }
     folder
 }

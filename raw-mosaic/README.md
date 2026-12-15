@@ -20,16 +20,17 @@ exposure — behind one decoder trait.
   from a table of Canon's CR2 sensor layouts (LibRaw's numbers); sRAW and mRAW
   are refused, being no mosaic. Bit for bit what LibRaw reads.
 * `nef::Nef`: Nikon's NEF, read in pure Rust: lossless and lossy Huffman
-  coding through the linearisation curve, and sixteen-bit uncompressed. The
-  black level comes from the maker notes, so a header read knows it. Packed
-  uncompressed layouts, sRAW and the "High Efficiency" codec are refused. Bit
-  for bit what LibRaw reads.
+  coding through the linearisation curve, sixteen-bit uncompressed, and
+  twelve-bit uncompressed packed as the D100, the D200 and D700, and today's
+  bodies (each row padded) pack it. The black level comes from the maker
+  notes, so a header read knows it. sRAW and the "High Efficiency" codec are
+  refused. Bit for bit what LibRaw reads.
 * `arw::Arw`: Sony's ARW, read in pure Rust: the lossy compressed blocks
   through their tone curve, sixteen-bit uncompressed, and lossless JPEG tiles.
   The black level comes from the raw IFD or Sony's scrambled SR2 block,
-  unscrambled here, and the sensor temperature from the maker notes. Packed
-  layouts, the DSLR-A100's first ARW and pixel-shift ARQ are refused. Bit for
-  bit what LibRaw reads.
+  unscrambled here, and the sensor temperature from the maker notes. The
+  DSLR-A100's first ARW reads too. Packed layouts and pixel-shift ARQ are
+  refused. Bit for bit what LibRaw reads.
 * `dng::Dng`: Adobe's DNG, read in pure Rust: lossless JPEG or uncompressed
   tiles and strips, through the linearisation table, cropped to the active
   area, the black level from the DNG's own tags. Adobe's converter, cameras'

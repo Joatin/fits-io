@@ -13,6 +13,19 @@ All notable changes to raw-mosaic are recorded here. The format follows
   tile's own table of quantisation steps, Golomb–Rice coded and predicted
   row by row, applied column by column to every subband. **Bit for bit
   LibRaw's mosaic** on an EOS-1D X Mark III, R7 and R50, in 0.13–0.18 s.
+* **`nef::Nef` reads twelve-bit uncompressed NEFs**, which are packed: two
+  photosites in three bytes, as the D700 and D200 write them in strips, as
+  today's bodies write them with each row padded to sixteen bytes (the
+  Z 6's 12-bit uncompressed), and as the D100 writes them with a byte of
+  nothing after every ten. **Bit for bit LibRaw's** on a Z 6, D700, D200 and
+  D100, black level included (a twelve-bit image's, recorded for fourteen
+  bits, quartered as LibRaw quarters it for these layouts too).
+* **`arw::Arw` reads the DSLR-A100's first ARW**: Huffman-coded differences
+  summed column by column from the right, its coded data where the sub-IFD
+  pointer would be, as LibRaw reads it. Bit for bit LibRaw's mosaic; the
+  white level is the readout's range, 4095, where LibRaw gives its colour
+  table's 4075. An A700's 8-bit compressed ARW, thought a gap, already read
+  bit for bit and is a sample now.
 
 ### Changed
 
@@ -32,6 +45,13 @@ All notable changes to raw-mosaic are recorded here. The format follows
     levels that do not agree within a sixteenth are not taken, and the
     masked columns left of `CDI1`'s active area give 511.5 instead.
   * The black level from `ColorData` comes with a header-only read as well.
+
+### Fixed
+
+* `nef::Nef`'s per-model cuts took the left margin off the width as well as
+  moving the crop by it: LibRaw cuts the width whatever the margin. Bodies
+  with a margin (the D3, D3S, D700, D3100, D4, Df) read two to six columns
+  short; none of the earlier samples had one.
 
 ## [0.1.1] - 2026-12-15
 

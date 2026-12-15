@@ -20,18 +20,26 @@ struct Sample {
     sha256: &'static str,
     kind: &'static str,
     size: (usize, usize),
+    pattern: [u8; 4],
+    /// The readout's own range; LibRaw reports the A100's colour-table
+    /// clipping level, 4075, instead.
+    white: u32,
+    black: f64,
     /// The sensor temperature LibRaw reads from the maker notes.
     temperature: Option<f64>,
     mosaic_fnv1a64: u64,
 }
 
-const SAMPLES: [Sample; 4] = [
+const SAMPLES: [Sample; 6] = [
     Sample {
         name: "sony-ilce-7m3-2414.ARW",
         source: "https://raw.pixls.us/getfile.php/2414/nice/Sony - ILCE-7M3 - 14bit 14bit compressed (3:2).ARW",
         sha256: "250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f",
         kind: "compressed (lossy), through the tone curve",
         size: (6024, 4024),
+        pattern: [0, 1, 1, 2],
+        white: 16383,
+        black: 512.0,
         temperature: Some(28.0),
         mosaic_fnv1a64: 0xcd05_9857_e1e6_be3a,
     },
@@ -41,6 +49,9 @@ const SAMPLES: [Sample; 4] = [
         sha256: "ece80551abf64949dbe826985a80f1d9b265401ee4ea6b989e1829549616fdcd",
         kind: "uncompressed",
         size: (6024, 4024),
+        pattern: [0, 1, 1, 2],
+        white: 16383,
+        black: 512.0,
         temperature: Some(25.0),
         mosaic_fnv1a64: 0x03d6_bfee_df78_2e73,
     },
@@ -50,6 +61,9 @@ const SAMPLES: [Sample; 4] = [
         sha256: "851b43c2116c4139104a5036f83ac3b6a148789b2142214dd7192c13972b25b6",
         kind: "lossless, in tiles",
         size: (7028, 4688),
+        pattern: [0, 1, 1, 2],
+        white: 16383,
+        black: 512.0,
         temperature: None,
         mosaic_fnv1a64: 0x6414_0337_539b_3c23,
     },
@@ -59,8 +73,35 @@ const SAMPLES: [Sample; 4] = [
         sha256: "bf4c6d21136aa4fd626212fe72b962b6404e3fca45cdc3b6afbed8e73fee2cf8",
         kind: "an older body, compressed, its black level only in the SR2 block",
         size: (4920, 3276),
+        pattern: [0, 1, 1, 2],
+        white: 16383,
+        black: 512.0,
         temperature: None,
         mosaic_fnv1a64: 0xe4eb_9968_0384_0422,
+    },
+    Sample {
+        name: "sony-dslr-a700-2521.ARW",
+        source: "https://raw.pixls.us/getfile.php/2521/nice/Sony - DSLR-A700 - 8bit 8bit compressed (3:2).ARW",
+        sha256: "3159e28892bf0771d01525cd4b6190f9c15bbb19fa2fab6d2515ced0594e8f40",
+        kind: "an A-mount body's compressed ARW, its right columns cut",
+        size: (4256, 2856),
+        pattern: [0, 1, 1, 2],
+        white: 16383,
+        black: 512.0,
+        temperature: None,
+        mosaic_fnv1a64: 0x8d03_fc72_a439_dd25,
+    },
+    Sample {
+        name: "sony-dslr-a100-2346.ARW",
+        source: "https://raw.pixls.us/getfile.php/2346/nice/Sony - DSLR-A100 - compressed (3:2).ARW",
+        sha256: "4df7981ac4baec9648b4f106751ea4b09a6e27bc70a15f8ef09bec051fec362d",
+        kind: "the first ARW: Huffman-coded, column by column",
+        size: (3881, 2607),
+        pattern: [1, 0, 2, 1],
+        white: 4095,
+        black: 0.0,
+        temperature: None,
+        mosaic_fnv1a64: 0x2ee1_4ccd_b967_96ce,
     },
 ];
 
@@ -110,11 +151,10 @@ fn the_public_arw_samples_decode_as_libraw_decodes_them() {
         let name = format!("{} ({})", sample.name, sample.kind);
         assert_eq!((readout.width, readout.height), sample.size, "{name}");
         assert_eq!((header.width, header.height), sample.size, "{name}");
-        // Every sample is RGGB, white at fourteen bits, black at 512.
         for read in [&header, &readout] {
-            assert_eq!(read.pattern, Some([0, 1, 1, 2]), "{name}");
-            assert_eq!(read.white_level, 16383, "{name}");
-            assert_eq!(read.black_level, Some(512.0), "{name}");
+            assert_eq!(read.pattern, Some(sample.pattern), "{name}");
+            assert_eq!(read.white_level, sample.white, "{name}");
+            assert_eq!(read.black_level, Some(sample.black), "{name}");
             assert_eq!(read.sensor_temp_c, sample.temperature, "{name}");
         }
         assert_eq!(readout.make, "Sony", "{name}");
@@ -128,14 +168,15 @@ fn the_public_arw_samples_decode_as_libraw_decodes_them() {
 }
 
 /// An ARW with its coded data damaged reads as an error or as wrong pixels
-/// — never as a crash: the lossy blocks and the lossless tiles both.
+/// — never as a crash: the lossy blocks, the lossless tiles and the A100's
+/// Huffman code.
 #[test]
 fn a_damaged_arw_is_an_error_and_not_a_crash() {
     let Some(folder) = folder() else { return };
     let dir = tempfile::tempdir().unwrap();
     let damaged = dir.path().join("damaged.ARW");
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-    for sample in [&SAMPLES[0], &SAMPLES[2]] {
+    for sample in [&SAMPLES[0], &SAMPLES[2], &SAMPLES[5]] {
         let Some(path) = present(&folder, sample) else {
             continue;
         };

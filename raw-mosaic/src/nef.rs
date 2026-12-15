@@ -90,8 +90,9 @@ fn tree(index: usize) -> Result<Huffman> {
 
 /// Columns a body records past the image, and where the image starts:
 /// LibRaw's per-model cuts, for the bodies that write today's NEF. Read as
-/// (model, columns cut on the right, rows cut at the bottom, left margin).
-const MODEL_CUTS: [(&str, usize, usize, usize); 16] = [
+/// (model, columns cut from the width, rows cut from the height, left
+/// margin) — the width cut whatever the margin, as LibRaw cuts it.
+const MODEL_CUTS: [(&str, usize, usize, usize); 17] = [
     ("D40X", 4, 3, 0),
     ("D60", 4, 3, 0),
     ("D80", 4, 3, 0),
@@ -108,6 +109,7 @@ const MODEL_CUTS: [(&str, usize, usize, usize); 16] = [
     ("D3200", 46, 0, 0),
     ("D600", 46, 0, 0),
     ("D610", 46, 0, 0),
+    ("D200", 4, 0, 1),
 ];
 
 /// More of LibRaw's cuts, by the model's start: the D800 and D800E, and the
@@ -155,24 +157,84 @@ enum Layout {
     Words,
     /// Sixteen-bit big-endian words holding the value four bits up.
     WordsShifted,
+    /// Twelve bits a photosite, most significant first, row after row.
+    Packed,
+    /// Twelve bits a photosite, most significant first, and a byte of
+    /// nothing after every ten photosites: the D100's.
+    PackedTens,
+    /// Twelve bits a photosite, two in three bytes low nibble first, each
+    /// row padded to a whole sixteen bytes: an uncompressed twelve-bit NEF
+    /// of today's bodies.
+    PackedPadded,
     Unreadable(&'static str),
 }
 
 fn layout(compression: i64, width: usize, height: usize, bits: u32, bytes: usize) -> Layout {
     let pixels = width * height;
     match compression {
-        34713 if width.div_ceil(10) * 16 * height == bytes || pixels * 3 == bytes * 2 => {
+        34713 if width.div_ceil(10) * 16 * height == bytes => Layout::PackedTens,
+        34713 if pixels * 3 == bytes * 2 => {
             Layout::Unreadable("a packed NEF, which this decoder does not read yet")
         }
         34713 if pixels * 3 == bytes => {
             Layout::Unreadable("a Nikon sRAW: a demosaiced image, not the sensor's mosaic")
         }
         34713 if pixels * 2 == bytes => Layout::WordsShifted,
+        34713 if padded_row(width) * height == bytes => Layout::PackedPadded,
         34713 => Layout::Coded,
         1 if bits >= 14 && pixels * 2 == bytes => Layout::Words,
+        1 if bits == 12 && width.is_multiple_of(2) && pixels * 3 / 2 <= bytes => Layout::Packed,
         1 => Layout::Unreadable("a packed uncompressed NEF, which this decoder does not read yet"),
         _ => Layout::Unreadable("a NEF of a compression this decoder does not know"),
     }
+}
+
+/// The bytes of a row of `width` twelve-bit photosites, padded to sixteen.
+fn padded_row(width: usize) -> usize {
+    (width * 3 / 2).div_ceil(16) * 16
+}
+
+/// Twelve-bit photosites, most significant bit first, `row_bytes` a row
+/// of which the photosites take the first `width * 3 / 2` — or, `tens`, a
+/// byte of nothing after each ten of them.
+fn unpack_msb(data: &[u8], width: usize, height: usize, row_bytes: usize, tens: bool) -> Vec<u16> {
+    let mut out = Vec::with_capacity(width * height);
+    for row in data.chunks(row_bytes).take(height) {
+        let groups: Vec<&[u8]> = if tens {
+            row.chunks(16)
+                .map(|group| &group[..group.len().min(15)])
+                .collect()
+        } else {
+            vec![row]
+        };
+        let mut taken = 0;
+        'row: for group in groups {
+            for three in group.as_chunks::<3>().0 {
+                if taken == width {
+                    break 'row;
+                }
+                let [a, b, c] = three.map(u16::from);
+                out.push(a << 4 | b >> 4);
+                out.push((b & 0xf) << 8 | c);
+                taken += 2;
+            }
+        }
+    }
+    out
+}
+
+/// Twelve-bit photosites two in three bytes, the first in the first byte
+/// and the low nibble of the second, rows `row_bytes` apart.
+fn unpack_padded(data: &[u8], width: usize, height: usize, row_bytes: usize) -> Vec<u16> {
+    let mut out = Vec::with_capacity(width * height);
+    for row in data.chunks(row_bytes).take(height) {
+        for three in row[..(width * 3 / 2).min(row.len())].as_chunks::<3>().0 {
+            let [a, b, c] = three.map(u16::from);
+            out.push((b & 0xf) << 8 | a);
+            out.push(c << 4 | b >> 4);
+        }
+    }
+    out
 }
 
 /// What the TIFF and the maker notes say about the raw image.
@@ -519,7 +581,14 @@ impl RawDecoder for Nef {
             let exif = ifd0.pointed(tag::EXIF).ok_or("a NEF with no EXIF")?;
             meta.read_exif(&exif);
             let notes = notes(header, &exif);
-            if notes.linearization.is_none() && raw.compression == 34713 {
+            let coded = layout(
+                raw.compression,
+                raw.width,
+                raw.height,
+                raw.bits,
+                raw.length as usize,
+            ) == Layout::Coded;
+            if notes.linearization.is_none() && coded {
                 return Err("a compressed NEF with no linearisation block".into());
             }
             Ok((raw, meta, notes))
@@ -541,16 +610,6 @@ impl RawDecoder for Nef {
             return Err(format!("a NEF of {} bits a photosite", raw.bits).into());
         }
 
-        let (cut_right, cut_bottom, left) = model_cut(&meta.model);
-        let crop_width = raw
-            .width
-            .checked_sub(cut_right + left)
-            .ok_or("a NEF narrower than its cut")?;
-        let crop_height = raw
-            .height
-            .checked_sub(cut_bottom)
-            .ok_or("a NEF shorter than its cut")?;
-        let area = (left, 0, crop_width, crop_height);
         let layout = layout(
             raw.compression,
             raw.width,
@@ -561,11 +620,41 @@ impl RawDecoder for Nef {
         if let Layout::Unreadable(why) = layout {
             return Err(why.into());
         }
-        // A coded twelve-bit image has its black level recorded for fourteen
-        // bits; LibRaw quarters it.
+        // A row of ten-photosite groups holds a whole number of them, more
+        // than the TIFF's width; LibRaw reads the D100's as its width and
+        // three more.
+        let readout_width = if layout == Layout::PackedTens {
+            raw.width.div_ceil(10) * 10
+        } else {
+            raw.width
+        };
+        let (cut_width, cut_bottom, left) = if layout == Layout::PackedTens && meta.model == "D100"
+        {
+            (readout_width - raw.width - 3, 0, 0)
+        } else {
+            model_cut(&meta.model)
+        };
+        let crop_width = readout_width
+            .checked_sub(cut_width)
+            .filter(|width| left + width <= readout_width)
+            .ok_or("a NEF narrower than its cut")?;
+        let crop_height = raw
+            .height
+            .checked_sub(cut_bottom)
+            .ok_or("a NEF shorter than its cut")?;
+        // An odd margin moves on by one photosite, as LibRaw moves it.
+        let (left, crop_width) = (left + left % 2, crop_width - left % 2);
+        let area = (left, 0, crop_width, crop_height);
+        // A twelve-bit image has its black level recorded for fourteen bits,
+        // and LibRaw quarters it — for the loaders that read twelve bits as
+        // they are (coded and packed), on any Nikon but a COOLPIX.
+        let quartered = matches!(
+            layout,
+            Layout::Coded | Layout::Packed | Layout::PackedTens | Layout::PackedPadded
+        ) && !meta.model.starts_with("COOLPIX");
         let black = notes
             .black
-            .map(|values| black_level(values, raw.bits, layout == Layout::Coded));
+            .map(|values| black_level(values, raw.bits, quartered));
 
         let mosaic = if pixels {
             let data = read_at(&mut file, raw.offset, raw.length)?;
@@ -574,6 +663,19 @@ impl RawDecoder for Nef {
             }
             let full = match layout {
                 Layout::Words => words(&data, raw.big_endian),
+                Layout::Packed => {
+                    unpack_msb(&data, raw.width, raw.height, raw.width * 3 / 2, false)
+                }
+                Layout::PackedTens => unpack_msb(
+                    &data,
+                    readout_width,
+                    raw.height,
+                    readout_width / 10 * 16,
+                    true,
+                ),
+                Layout::PackedPadded => {
+                    unpack_padded(&data, raw.width, raw.height, padded_row(raw.width))
+                }
                 Layout::WordsShifted => words(&data, true).into_iter().map(|v| v >> 4).collect(),
                 Layout::Coded => {
                     if data.get(6..21) == Some(b"CONTACT_INTOPIX") {
@@ -588,7 +690,10 @@ impl RawDecoder for Nef {
                 }
                 Layout::Unreadable(why) => return Err(why.into()),
             };
-            Some(cropped(&full, raw.width, area))
+            if full.len() < readout_width * raw.height {
+                return Err("a NEF raw image shorter than its size".into());
+            }
+            Some(cropped(&full, readout_width, area))
         } else {
             None
         };
@@ -630,6 +735,29 @@ fn words(data: &[u8], big_endian: bool) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two photosites in three bytes: most significant first (0xabc,
+    /// 0xdef), or the D100's with a byte of nothing after ten, or today's
+    /// low nibble first, each row padded.
+    #[test]
+    fn packed_rows_unpack_as_libraw_unpacks_them() {
+        assert_eq!(
+            unpack_msb(&[0xab, 0xcd, 0xef, 0x12, 0x34, 0x56], 4, 1, 6, false),
+            [0xabc, 0xdef, 0x123, 0x456]
+        );
+        let mut tens = [0x11, 0x12, 0x22].repeat(5);
+        tens.push(0xff);
+        let row = unpack_msb(&tens, 10, 1, 16, true);
+        assert_eq!(row, [0x111, 0x222].repeat(5));
+        let mut padded = vec![0xbc, 0xfa, 0xde];
+        padded.resize(16, 0xee);
+        padded.extend([0x23, 0x61, 0x45]);
+        padded.resize(32, 0xee);
+        assert_eq!(
+            unpack_padded(&padded, 2, 2, 16),
+            [0xabc, 0xdef, 0x123, 0x456]
+        );
+    }
 
     #[test]
     fn every_code_table_is_a_valid_huffman_table() {
