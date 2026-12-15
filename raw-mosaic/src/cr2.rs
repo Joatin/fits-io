@@ -273,7 +273,7 @@ impl RawDecoder for Cr2 {
                 "a CR2 readout of {width} × {height}, a sensor layout this decoder does not know"
             )
         })?;
-        let (left, top, crop_width, crop_height) = area;
+        let (crop_width, crop_height) = (area.2, area.3);
 
         let (mosaic, black_level) = if pixels {
             let data = read_at(&mut file, raw.offset, raw.length)?;
@@ -282,7 +282,7 @@ impl RawDecoder for Cr2 {
             }
             let image = ljpeg::decode(&data)?;
             let full = unslice(&image.samples, width, height, raw.slices)?;
-            let black = masked_black(&full, width, left, top, crop_width, crop_height);
+            let black = masked_black(&full, width, area, [0; 4]);
             (Some(cropped(&full, width, area)), black)
         } else {
             (None, None)

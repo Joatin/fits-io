@@ -6,7 +6,34 @@ All notable changes to raw-mosaic are recorded here. The format follows
 
 ## [Unreleased]
 
-To be released as 0.1.1: everything below is added beside 0.1.0's API.
+### Added
+
+* **`cr3::Cr3` reads the newer Canon bodies' C-RAW** (`CMP1` version 2: the
+  1D X Mark III, R5, R6, R7, R50, R5 Mark II, R6 Mark III and the rest): each
+  tile's own table of quantisation steps, Golomb–Rice coded and predicted
+  row by row, applied column by column to every subband. **Bit for bit
+  LibRaw's mosaic** on an EOS-1D X Mark III, R7 and R50, in 0.13–0.18 s.
+
+### Changed
+
+* **`cr3::Cr3`'s crop and black level follow LibRaw's rules**, so the newer
+  bodies match it too: a readout size in LibRaw's table of Canon layouts
+  (its numbers, as data) takes the table's crop and the masked columns the
+  table names; any other takes the `SensorInfo` borders Canon states and the
+  black level of each colour from `ColorData` — read, as LibRaw reads it,
+  from the `CTMD` track's maker notes. Bit for bit LibRaw's on an EOS R6, RP,
+  R10, R7, R50 and 1D X Mark III, and on both 90Ds as before.
+  * **Where ours differs on purpose.** Canon's borders are inclusive and
+    LibRaw takes the right and bottom as exclusive: on an EOS R8 we read
+    the 6000 × 4000 Canon states, where LibRaw cuts 5999 × 3999 — the same
+    photosites, one column and one row more. And a body newer than LibRaw
+    0.21.3 may share a `ColorData` length laid out otherwise: on an EOS R6
+    Mark III LibRaw reads levels of 0, 58, 113 and 145 (a black of 79);
+    levels that do not agree within a sixteenth are not taken, and the
+    masked columns left of `CDI1`'s active area give 511.5 instead.
+  * The black level from `ColorData` comes with a header-only read as well.
+
+## [0.1.1] - 2026-12-15
 
 ### Added
 
@@ -24,7 +51,7 @@ To be released as 0.1.1: everything below is added beside 0.1.0's API.
     black level is the masked border's, each colour's whole-number mean.
   * The clock keeps EXIF's sub-seconds and its UTC offset, which LibRaw drops.
   * The newer bodies' C-RAW (`CMP1` version 2, a quantisation table per tile)
-    is refused with a reason.
+    is refused with a reason (read since: see above).
   * On an EOS 90D frame it decodes in about 0.11–0.16 s lossless and 0.33 s
     C-RAW (release, an M-series Mac), against LibRaw's 0.35 s lossless.
 * **`cr2::Cr2`, a pure-Rust decoder for Canon's CR2.** It reads the TIFF, EXIF

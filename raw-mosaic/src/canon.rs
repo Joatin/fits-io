@@ -23,6 +23,7 @@ pub(crate) mod tag {
     pub(crate) const SHOT_INFO: u16 = 0x0004;
     pub(crate) const CAMERA_INFO: u16 = 0x000d;
     pub(crate) const SENSOR_INFO: u16 = 0x00e0;
+    pub(crate) const COLOR_DATA: u16 = 0x4001;
 }
 
 /// The light-sensitive area, from Canon's `SensorInfo`: its borders on the
@@ -49,6 +50,10 @@ pub(crate) struct Metadata {
     pub(crate) focal_length_mm: Option<f64>,
     pub(crate) sensor_temp_c: Option<f64>,
     pub(crate) area: Option<SensorArea>,
+    /// The black level of each colour, red, green, green, blue, as the
+    /// maker notes' `ColorData` records it on the bodies whose layout of it
+    /// LibRaw knows.
+    pub(crate) channel_black: Option<[u16; 4]>,
 }
 
 /// EXIF's clock, `2022:12:10 14:03:22`, with its sub-seconds when given.
@@ -117,6 +122,7 @@ impl Metadata {
     pub(crate) fn read_notes(&mut self, notes: &Ifd) {
         self.sensor_temp_c = temperature(notes);
         self.area = sensor_area(notes);
+        self.channel_black = channel_black(notes);
     }
 }
 
@@ -151,6 +157,43 @@ fn temperature(notes: &Ifd) -> Option<f64> {
     camera_info
         .or(shot_info)
         .filter(|celsius| *celsius > -273.0 && *celsius < 200.0)
+}
+
+/// The four colours' black levels in `ColorData`, whose length says where:
+/// LibRaw 0.21.3's offsets for the CR3 bodies, in 16-bit words, as data. A
+/// first place that reads all zero gives way to a second, as in LibRaw.
+pub(crate) fn channel_black(notes: &Ifd) -> Option<[u16; 4]> {
+    let entry = notes.entry(tag::COLOR_DATA)?;
+    let (first, second) = match entry.count {
+        // M50, R, RP, 250D, SX70 HS, M6 Mark II, M200, 90D, G5 X Mark II,
+        // G7 X Mark III, 850D.
+        1816 | 1820 | 1824 => (0x0047 + 0x02d1, 0x0047 + 0x0102),
+        // R5 CRM, 1D X Mark III, R5, R6.
+        1770 | 2024 | 3656 => (0x0055 + 0x02d1, 0x0055 + 0x0102),
+        // R3, R7, R10.
+        3973 | 3778 => (0x0069 + 0x0213, 0x0069 + 0x0102),
+        _ => return None,
+    };
+    let words = notes.integers(tag::COLOR_DATA)?;
+    let levels = |at: usize| -> Option<[u16; 4]> {
+        let four = words.get(at..at + 4)?;
+        Some([four[0], four[1], four[2], four[3]].map(|w| w as u16))
+    };
+    // LibRaw's test is that their whole-number mean is not zero. Ours also
+    // wants four levels that agree, within a sixteenth: a body newer than
+    // LibRaw's table may keep the same length of `ColorData` laid out
+    // otherwise — an EOS R6 Mark III's reads 0, 58, 113, 145 there, where
+    // LibRaw takes their mean, 79, for the black level — and then the
+    // masked border says it instead.
+    let set = |four: &[u16; 4]| {
+        let (low, high) = (four.iter().min(), four.iter().max());
+        let mean = four.iter().map(|w| u32::from(*w)).sum::<u32>() / 4;
+        mean != 0
+            && matches!((low, high), (Some(&low), Some(&high)) if low > 0 && high - low <= high / 16)
+    };
+    levels(first)
+        .filter(set)
+        .or_else(|| levels(second).filter(set))
 }
 
 fn sensor_area(notes: &Ifd) -> Option<SensorArea> {
@@ -189,19 +232,26 @@ pub(crate) fn pattern_at(pattern: [u8; 4], left: usize, top: usize) -> [u8; 4] {
     [at(0, 0), at(1, 0), at(0, 1), at(1, 1)]
 }
 
-/// The camera's black level, from the masked columns left of the crop: each
-/// colour's mean, whole numbers, then their mean.
+/// The camera's black level, from the masked columns either side of the
+/// crop, as LibRaw takes it: each colour's mean, whole numbers, then their
+/// mean. `masks` are LibRaw's four adjustments of those columns for a layout
+/// — the left band's start and end moved in, the right band's start and end
+/// moved in — all zero for most bodies.
 pub(crate) fn masked_black(
     mosaic: &[u16],
     width: usize,
-    left: usize,
-    top: usize,
-    crop_width: usize,
-    crop_height: usize,
+    (left, top, crop_width, crop_height): (usize, usize, usize, usize),
+    masks: [usize; 4],
 ) -> Option<f64> {
-    // Two columns of margin either side of the masked area, which is dark
+    // Two columns of margin either side of each masked band, which is dark
     // but not always settled at its edges.
-    let columns = [(2, left.saturating_sub(2)), (left + crop_width + 2, width)];
+    let columns = [
+        (masks[0] + 2, left.saturating_sub(masks[1] + 2)),
+        (
+            left + crop_width + masks[2] + 2,
+            width.saturating_sub(masks[3]),
+        ),
+    ];
     let mut sums = [0u64; 4];
     let mut counts = [0u64; 4];
     for row in top..top + crop_height {

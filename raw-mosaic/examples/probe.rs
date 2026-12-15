@@ -1,7 +1,7 @@
 //! Read a raw file through raw-mosaic's own decoder and print what came out,
 //! with an FNV-1a 64 hash of the mosaic to compare with LibRaw's.
 //!
-//! `cargo run --release -p raw-mosaic --example probe -- FILE [--pixels]`
+//! `cargo run --release -p raw-mosaic --example probe -- FILE [--pixels] [--within W H]`
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -91,6 +91,20 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("{readout:#?}");
     if let Some(mosaic) = mosaic {
         println!("mosaic_fnv1a64 = \"{:016x}\"", fnv1a64(&mosaic));
+        // `--within W H`: the hash of the top-left W × H only, to hold a
+        // crop against a smaller one of LibRaw's.
+        if let Some(at) = rest.iter().position(|arg| arg == "--within") {
+            let size = |i: usize| rest.get(at + i).and_then(|v| v.parse::<usize>().ok());
+            if let (Some(w), Some(h)) = (size(1), size(2)) {
+                let inner: Vec<u16> = (0..h)
+                    .flat_map(|row| mosaic[row * readout.width..row * readout.width + w].to_vec())
+                    .collect();
+                println!(
+                    "within {w}x{h} mosaic_fnv1a64 = \"{:016x}\"",
+                    fnv1a64(&inner)
+                );
+            }
+        }
         println!("first values: {:?}", &mosaic[..8]);
         let (min, max) = mosaic
             .iter()

@@ -11,11 +11,15 @@
 //! why every horizontal step asks which sides have a neighbour.
 //!
 //! The bands are quantised: each line is multiplied back up by a step from a
-//! small table, the step moving by a coded amount when the band says so.
+//! small table, the step moving by a coded amount when the band says so. A
+//! newer body's tile carries a table of steps of its own instead, one per
+//! 8 columns and 2, 4 or 8 rows, which each band scales and moves.
 
 use crate::Result;
 
-use super::crx::{Band, Cmp1, PlaneTile, SubbandData};
+use std::sync::Arc;
+
+use super::crx::{Band, Cmp1, PlaneTile, Steps, SubbandData};
 
 pub(super) const RIGHT: u8 = 1;
 pub(super) const LEFT: u8 = 2;
@@ -33,15 +37,30 @@ const EXTRA: [usize; 144] = [
 ];
 
 /// The quantisation steps, a sixth of an octave apart.
-const Q_STEP: [i32; 6] = [0x28, 0x2d, 0x33, 0x39, 0x40, 0x48];
+pub(super) const Q_STEP: [i32; 6] = [0x28, 0x2d, 0x33, 0x39, 0x40, 0x48];
+
+/// A newer body's band's steps: its level's table of the tile's steps,
+/// scaled and moved by the band's own numbers, and where the band's columns
+/// and rows fall in the table.
+struct TableStep {
+    steps: Arc<Steps>,
+    level: usize,
+    base: i32,
+    mult: u32,
+    shape: Shape,
+}
 
 /// One coded subband, a line at a time, multiplied back to scale.
 struct Subband<'a> {
     width: usize,
+    height: usize,
     decoder: Option<Band<'a>>,
     updates_q: bool,
     q: i32,
     q_k: i32,
+    table_step: Option<TableStep>,
+    /// The lines decoded so far.
+    row: usize,
     line: Vec<i32>,
 }
 
@@ -51,12 +70,16 @@ impl Subband<'_> {
             self.line.fill(0);
             return Ok(());
         };
-        if self.updates_q {
+        if self.updates_q && self.table_step.is_none() {
             decoder.update_q(&mut self.q, &mut self.q_k)?;
         }
         decoder.decode_line(&mut self.line[..self.width])?;
+        self.row += 1;
         if self.width == 0 {
             return Ok(());
+        }
+        if let Some(step) = &self.table_step {
+            return step.apply(&mut self.line[..self.width], self.height, self.row - 1);
         }
         if self.q < 0 {
             return Err("a CRX quantisation step below the table".into());
@@ -71,6 +94,56 @@ impl Subband<'_> {
             for value in &mut self.line[..self.width] {
                 *value = value.wrapping_mul(scale);
             }
+        }
+        Ok(())
+    }
+}
+
+impl TableStep {
+    /// Multiply line `row` of a band `height` lines tall back to scale,
+    /// column by column, as LibRaw 0.21.3 does — its row of the table
+    /// included, which counts from the band's end add-on where the start's
+    /// would be expected.
+    fn apply(&self, line: &mut [i32], height: usize, row: usize) -> Result<()> {
+        let Shape {
+            col_start,
+            col_end,
+            row_start,
+            row_end,
+            shift,
+            ..
+        } = self.shape;
+        let table_row = if row < row_start {
+            Some(0)
+        } else if row + row_end < height {
+            row.checked_sub(row_end)
+        } else {
+            height.checked_sub(row_end + row_start + 1)
+        }
+        .ok_or("a CRX band row before its step table")?;
+        let table = &self.steps.levels[self.level];
+        let width = self.steps.width;
+        let steps = table
+            .get(width * table_row..width * (table_row + 1))
+            .ok_or("a CRX band row past its step table")?;
+        let inner_end = line.len().saturating_sub(col_end);
+        let last = (inner_end.saturating_sub(col_start + 1)) >> shift;
+        let scaled = |index: usize| -> Result<i32> {
+            let step = *steps
+                .get(index)
+                .ok_or("a CRX band column past its step table")?;
+            let value = (self.base as u32).wrapping_add(step.wrapping_mul(self.mult) >> 3) as i32;
+            Ok(value.clamp(1, 0x16_8000))
+        };
+        for (i, value) in line.iter_mut().enumerate() {
+            let index = if i < col_start {
+                0
+            } else if i < inner_end {
+                (i - col_start) >> shift
+            } else {
+                last
+            };
+            *value = value.wrapping_mul(scaled(index)?);
         }
         Ok(())
     }
@@ -374,17 +447,26 @@ impl Transform<'_> {
     }
 }
 
-/// Each subband's size, LL first, for a tile of `width × height` with the
-/// given neighbours.
-fn subband_sizes(
-    levels: usize,
+/// A subband's size, and — for a newer body's steps — the coefficients it
+/// carries past each side of its tile, and its level's shift into the
+/// tile's step table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Shape {
     width: usize,
     height: usize,
-    neighbours: u8,
-) -> Vec<(usize, usize)> {
+    col_start: usize,
+    col_end: usize,
+    row_start: usize,
+    row_end: usize,
+    shift: usize,
+}
+
+/// Each subband's shape, LL first, for a tile of `width × height` with the
+/// given neighbours.
+fn subband_shapes(levels: usize, width: usize, height: usize, neighbours: u8) -> Vec<Shape> {
     let row_extra = &EXTRA[0x30 * (levels - 1) + 6 * (width & 7)..];
     let column_extra = &EXTRA[0x30 * (levels - 1) + 6 * (height & 7)..];
-    let mut sizes = vec![(0, 0); 3 * levels + 1];
+    let mut shapes = vec![Shape::default(); 3 * levels + 1];
     let (mut band_width, mut band_height) = (width, height);
     let mut at = 3 * levels;
     for level in 0..levels {
@@ -392,12 +474,14 @@ fn subband_sizes(
         band_width = (band_width + odd_width) >> 1;
         band_height = (band_height + odd_height) >> 1;
         let (mut width0, mut width1, mut height0, mut height1) = (0, 0, 0, 0);
+        let (mut col_start, mut row_start) = (0, 0);
         if neighbours & RIGHT != 0 {
             width0 = row_extra[2 * level];
             width1 = row_extra[2 * level + 1];
         }
         if neighbours & LEFT != 0 {
             width0 += 1;
+            col_start = 1;
         }
         if neighbours & BOTTOM != 0 {
             height0 = column_extra[2 * level];
@@ -405,13 +489,37 @@ fn subband_sizes(
         }
         if neighbours & TOP != 0 {
             height0 += 1;
+            row_start = 1;
         }
-        sizes[at] = (
-            band_width + width0 - odd_width,
-            band_height + height0 - odd_height,
-        );
-        sizes[at - 1] = (band_width + width1, band_height + height0 - odd_height);
-        sizes[at - 2] = (band_width + width0 - odd_width, band_height + height1);
+        // LibRaw's level for the shift counts from 1 at the finest.
+        let shift = 3usize.saturating_sub(level + 1);
+        shapes[at] = Shape {
+            width: band_width + width0 - odd_width,
+            height: band_height + height0 - odd_height,
+            col_start,
+            col_end: width0 - col_start,
+            row_start,
+            row_end: height0 - row_start,
+            shift,
+        };
+        shapes[at - 1] = Shape {
+            width: band_width + width1,
+            height: band_height + height0 - odd_height,
+            col_start: 0,
+            col_end: width1,
+            row_start,
+            row_end: height0 - row_start,
+            shift,
+        };
+        shapes[at - 2] = Shape {
+            width: band_width + width0 - odd_width,
+            height: band_height + height1,
+            col_start,
+            col_end: width0 - col_start,
+            row_start: 0,
+            row_end: height1,
+            shift,
+        };
         at -= 3;
     }
     let extra_width = if neighbours & RIGHT != 0 {
@@ -424,8 +532,16 @@ fn subband_sizes(
     } else {
         0
     };
-    sizes[0] = (band_width + extra_width, band_height + extra_height);
-    sizes
+    shapes[0] = Shape {
+        width: band_width + extra_width,
+        height: band_height + extra_height,
+        col_start: 0,
+        col_end: extra_width,
+        row_start: 0,
+        row_end: extra_height,
+        shift: 3usize.saturating_sub(levels),
+    };
+    shapes
 }
 
 /// Decode one plane of one C-RAW tile, handing each line of `width` values
@@ -439,47 +555,64 @@ pub(super) fn decode(
     mut emit: impl FnMut(&[i32]),
 ) -> Result<()> {
     let levels = usize::from(header.levels);
-    let sizes = subband_sizes(levels, width, height, piece.neighbours);
-    if piece.subbands.len() != sizes.len() {
+    let shapes = subband_shapes(levels, width, height, piece.neighbours);
+    if piece.subbands.len() != shapes.len() {
         return Err("a CRX plane with the wrong number of subbands".into());
     }
     let bands = piece
         .subbands
         .iter()
-        .zip(&sizes)
+        .zip(&shapes)
         .enumerate()
-        .map(
-            |(index, (data, &(band_width, band_height)))| -> Result<Subband> {
-                let SubbandData {
-                    data_start,
-                    data_size,
-                    updates_q,
-                    q,
-                } = *data;
-                let decoder = if data_size == 0 {
-                    None
-                } else {
-                    let bytes = sample
-                        .get(data_start..data_start.saturating_add(data_size))
-                        .ok_or("a CRX subband past the end of its sample")?;
-                    Some(Band::new(
-                        bytes,
-                        band_width,
-                        band_height,
-                        piece.predicts && index == 0,
-                        0,
-                    ))
-                };
-                Ok(Subband {
-                    width: band_width,
-                    decoder,
-                    updates_q,
-                    q,
-                    q_k: 0,
-                    line: vec![0; band_width.max(1) + 2],
-                })
-            },
-        )
+        .map(|(index, (data, shape))| -> Result<Subband> {
+            let SubbandData {
+                data_start,
+                data_size,
+                updates_q,
+                q,
+                table_step,
+            } = *data;
+            let decoder = if data_size == 0 {
+                None
+            } else {
+                let bytes = sample
+                    .get(data_start..data_start.saturating_add(data_size))
+                    .ok_or("a CRX subband past the end of its sample")?;
+                Some(Band::new(
+                    bytes,
+                    shape.width,
+                    shape.height,
+                    piece.predicts && index == 0,
+                    0,
+                ))
+            };
+            // The LL band and the coarsest level's three take the coarsest
+            // table; each finer level the next.
+            let table_step = match (table_step, &piece.steps) {
+                (Some((base, mult)), Some(steps)) => Some(TableStep {
+                    steps: Arc::clone(steps),
+                    level: index.saturating_sub(1) / 3,
+                    base,
+                    mult,
+                    shape: *shape,
+                }),
+                (Some(_), None) => {
+                    return Err("a CRX band that wants its tile's steps, and none".into());
+                }
+                _ => None,
+            };
+            Ok(Subband {
+                width: shape.width,
+                height: shape.height,
+                decoder,
+                updates_q,
+                q,
+                q_k: 0,
+                table_step,
+                row: 0,
+                line: vec![0; shape.width.max(1) + 2],
+            })
+        })
         .collect::<Result<Vec<_>>>()?;
     let level_sizes: Vec<(usize, usize)> = (0..levels)
         .map(|level| {
@@ -487,7 +620,7 @@ pub(super) fn decode(
                 (width, height)
             } else {
                 let next = 3 * (level + 1);
-                (sizes[next + 2].0, sizes[next + 1].1)
+                (shapes[next + 2].width, shapes[next + 1].height)
             }
         })
         .collect();

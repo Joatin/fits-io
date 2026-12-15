@@ -921,6 +921,9 @@ pub(super) struct SubbandData {
     /// Whether the band updates its quantisation step line by line.
     pub(super) updates_q: bool,
     pub(super) q: i32,
+    /// A newer body's band: its step is the tile's step table, scaled by
+    /// `mult / 8` and moved by `base` (a `0xff13` header).
+    pub(super) table_step: Option<(i32, u32)>,
 }
 
 /// One plane of one tile.
@@ -935,6 +938,108 @@ pub(super) struct PlaneTile {
     pub(super) predicts: bool,
     pub(super) rounded_mask: i32,
     pub(super) subbands: Vec<SubbandData>,
+    /// The tile's quantisation steps, one table per wavelet level, coarsest
+    /// first, when the tile carries them.
+    pub(super) steps: Option<std::sync::Arc<Steps>>,
+}
+
+/// A tile's quantisation steps: for each wavelet level, coarsest first, a
+/// table `width` wide of one step per 8 columns of the tile and per 2, 4 or 8
+/// rows, the level's own.
+#[derive(Debug, Clone)]
+pub(super) struct Steps {
+    pub(super) width: usize,
+    pub(super) levels: Vec<Vec<u32>>,
+}
+
+/// A quantisation parameter as its step: a sixth of an octave apart.
+fn step_of(q: i32) -> Result<u32> {
+    if q < 0 {
+        return Err("a CRX quantisation parameter below the table".into());
+    }
+    let (step, octave) = (wavelet::Q_STEP[(q % 6) as usize] as u32, q / 6);
+    Ok(if octave >= 6 {
+        step.wrapping_shl(((octave - 6) & 0x1f) as u32)
+    } else {
+        step >> (6 - octave)
+    })
+}
+
+/// A tile's coded quantisation parameters — one for every 8 × 2 photosites
+/// of a plane, Golomb–Rice coded and predicted from the row above, as the
+/// coded lines are — and the steps each wavelet level takes from them: the
+/// finest level its own rows, the next the mean of two, the coarsest of
+/// four, as LibRaw 0.21.3 makes them.
+fn tile_steps(data: &[u8], width: usize, height: usize, levels: usize) -> Result<Steps> {
+    if !(1..=3).contains(&levels) {
+        return Err("a CRX step table for a level count it cannot have".into());
+    }
+    let (qp_width, qp_height) = (width.div_ceil(8), height.div_ceil(2));
+    let mut bits = Bits::new(data);
+    let mut code = |k: i32| -> Result<u32> {
+        let prefix = bits.zeros()?;
+        Ok(if prefix >= 23 {
+            bits.bits(8)
+        } else if k > 0 {
+            bits.bits(k as u32) | prefix << k
+        } else {
+            prefix
+        })
+    };
+    let mut k = 0;
+    let (mut above, mut line) = (vec![0i32; qp_width + 2], vec![0i32; qp_width + 2]);
+    let mut table = Vec::with_capacity(qp_width * qp_height);
+    for row in 0..qp_height {
+        if row == 0 {
+            line[0] = 0;
+            for i in 0..qp_width {
+                let qp = code(k)?;
+                line[i + 1] = line[i].wrapping_add(signed(qp));
+                k = next_k(k, qp, 7);
+            }
+        } else {
+            line[0] = above[1];
+            for i in 0..qp_width {
+                let qp = code(k)?;
+                line[i + 1] = predict(line[i], above[i + 1], above[i]).wrapping_add(signed(qp));
+                k = if i + 1 < qp_width {
+                    let gradient = above[i + 2].wrapping_sub(above[i + 1]);
+                    next_k(k, qp.wrapping_add(2 * gradient.unsigned_abs()) >> 1, 7)
+                } else {
+                    next_k(k, qp, 7)
+                };
+            }
+        }
+        line[qp_width + 1] = line[qp_width].wrapping_add(1);
+        table.extend(line[1..=qp_width].iter().map(|qp| qp.wrapping_add(4)));
+        std::mem::swap(&mut above, &mut line);
+    }
+    let row = |r: usize| &table[qp_width * r.min(qp_height - 1)..][..qp_width];
+    let mut steps = Vec::with_capacity(levels);
+    if levels == 3 {
+        let mut level = Vec::with_capacity(qp_width * height.div_ceil(8));
+        for r in 0..height.div_ceil(8) {
+            for c in 0..qp_width {
+                let sum = (0..4).fold(0i32, |sum, j| sum.wrapping_add(row(4 * r + j)[c]));
+                level.push(step_of((i32::from(sum < 0) * 3 + sum) >> 2)?);
+            }
+        }
+        steps.push(level);
+    }
+    if levels >= 2 {
+        let mut level = Vec::with_capacity(qp_width * height.div_ceil(4));
+        for r in 0..height.div_ceil(4) {
+            for c in 0..qp_width {
+                level.push(step_of(row(2 * r)[c].wrapping_add(row(2 * r + 1)[c]) / 2)?);
+            }
+        }
+        steps.push(level);
+    }
+    steps.push(table.iter().map(|qp| step_of(*qp)).collect::<Result<_>>()?);
+    Ok(Steps {
+        width: qp_width,
+        levels: steps,
+    })
 }
 
 /// The tile layout and every plane's streams, from the sample's headers.
@@ -987,6 +1092,12 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
         if usize::from(be16(headers, at + 8)?) != tile {
             return Err("CRX tiles out of order".into());
         }
+        let tail = be16(headers, at + 10)?;
+        if (size == 8 && tail != 0)
+            || (size == 16 && (tail != 0x4000 || be16(headers, at + 18)? != 0))
+        {
+            return Err("a CRX tile header that is not one".into());
+        }
         let tile_size = be32(headers, at + 4)? as usize;
         let (qp_size, extra_size) = if size == 16 {
             (
@@ -999,6 +1110,22 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
         at += usize::from(size) + 4;
 
         let (row, column) = (tile / columns, tile % columns);
+        // A newer body's tile starts with its quantisation parameters.
+        let steps = if size == 16 && header.version == 0x200 {
+            let start = header.header_size as usize + tile_offset;
+            let data = start
+                .checked_add(qp_size)
+                .and_then(|end| sample.get(start..end))
+                .ok_or("a CRX step table past the end of its sample")?;
+            Some(std::sync::Arc::new(tile_steps(
+                data,
+                widths[column],
+                heights[row],
+                usize::from(header.levels),
+            )?))
+        } else {
+            None
+        };
         let mut neighbours = 0;
         if columns > 1 {
             if column + 1 < columns {
@@ -1047,21 +1174,32 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
                 if usize::from(number) != band {
                     return Err("CRX subbands out of order".into());
                 }
-                let (data_size, updates_q, q) = match (sign, size) {
+                let (data_size, updates_q, q, table_step) = match (sign, size) {
                     (0xff03, 8) => {
                         let bits = be32(headers, at + 8)?;
                         (
                             band_size.checked_sub((bits & 0x7ffff) as usize),
                             bits & 0x800_0000 != 0,
                             ((bits >> 19) & 0xff) as i32,
+                            None,
                         )
                     }
+                    // A newer body's band: no partial decoding and no step of
+                    // its own, the tile's table scaled and moved instead, and
+                    // two zero bytes to end it.
                     (0xff13, 16) => {
-                        return Err(
-                            "a CRX image with per-tile quantisation (a newer body's C-RAW), \
-                             which this decoder does not read yet"
-                                .into(),
-                        );
+                        if be16(headers, at + 8)? & 0xfff != 0 || be16(headers, at + 18)? != 0 {
+                            return Err("a CRX subband header that is not one".into());
+                        }
+                        (
+                            band_size.checked_sub(usize::from(be16(headers, at + 16)?)),
+                            false,
+                            0,
+                            Some((
+                                be32(headers, at + 12)? as i32,
+                                u32::from(be16(headers, at + 10)?),
+                            )),
+                        )
                     }
                     _ => return Err("a CRX subband header that is not one".into()),
                 };
@@ -1070,6 +1208,7 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
                     data_size: data_size.ok_or("a CRX subband smaller than its own tail")?,
                     updates_q,
                     q,
+                    table_step,
                 });
                 band_offset += band_size;
                 at += usize::from(size) + 4;
@@ -1083,6 +1222,7 @@ fn plane_tiles(header: &Cmp1, sample: &[u8]) -> Result<(Vec<PlaneTile>, Vec<usiz
                 predicts,
                 rounded_mask: if rounded != 0 { 1 << (rounded - 1) } else { 0 },
                 subbands,
+                steps: steps.clone(),
             });
             plane_offset += plane_size;
         }

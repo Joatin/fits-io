@@ -33,6 +33,8 @@ pub(crate) struct Track {
     pub(crate) active_area: Option<[u16; 4]>,
     pub(crate) sample_offset: Option<u64>,
     pub(crate) sample_size: Option<u64>,
+    /// A `CTMD` track: timed metadata, records of maker-note tags.
+    pub(crate) metadata: bool,
 }
 
 /// What the container holds that a decoder reads.
@@ -44,6 +46,11 @@ pub(crate) struct Container {
 }
 
 impl Container {
+    /// The timed-metadata track, `CTMD`.
+    pub(crate) fn metadata_track(&self) -> Option<&Track> {
+        self.tracks.iter().find(|track| track.metadata)
+    }
+
     /// The full-size raw track: of the tracks with a raw header, the one with
     /// the most bits (width × height × bits per sample), the first of equals.
     pub(crate) fn raw_track(&self) -> Option<&Track> {
@@ -213,6 +220,9 @@ fn parse_track(moov: &[u8], start: usize, end: usize) -> Result<Track> {
     // them.
     if let Some((start, end)) = child(&boxes, b"stsd") {
         for (kind, entry_start, entry_end) in children(moov, start + 8, end)? {
+            if &kind == b"CTMD" {
+                track.metadata = true;
+            }
             if &kind != b"CRAW" {
                 continue;
             }
