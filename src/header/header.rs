@@ -1704,16 +1704,50 @@ impl Header {
         }
 
         let placed: Vec<String> = mandatory.iter().map(Card::key).collect();
+        let compressed_extension =
+            extension == Some(ExtensionType::BinTable) && self.is_compressed_image();
 
-        // Everything else keeps the order it already had, minus the cards that
-        // have just been placed at the front and any END, which `to_bytes` adds.
-        let rest = self
+        // Keep the remaining cards in order. When a compressed primary image
+        // moves into a table, its primary-only cards describe the source image.
+        let mut rest: Vec<Card> = self
             .cards
             .iter()
-            .filter(|card| **card != Card::End && !placed.contains(&card.key()));
+            .filter(|card| **card != Card::End && !placed.contains(&card.key()))
+            .filter_map(|card| {
+                let name = match (compressed_extension, card) {
+                    (true, Card::Simple { .. }) => "ZSIMPLE",
+                    (true, Card::Extend { .. }) => "ZEXTEND",
+                    _ => return Some(card.clone()),
+                };
+                (!self.contains_card(name)).then(|| Card::Value {
+                    name: name.into(),
+                    value: Value::from(card),
+                })
+            })
+            .collect();
 
+        if compressed_extension && (self.simple().is_some() || self.contains_card("ZSIMPLE")) {
+            // When ZSIMPLE is present, CFITSIO restores these cards in file
+            // order. The reconstructed primary header must start with
+            // SIMPLE, BITPIX, NAXIS and its axes before other keywords.
+            rest.sort_by_key(|card| {
+                let key = card.key();
+                match key.as_str() {
+                    "ZSIMPLE" => (0, 0),
+                    card_keys::ZBITPIX => (1, 0),
+                    card_keys::ZNAXIS => (2, 0),
+                    "ZEXTEND" => (4, 0),
+                    _ => key
+                        .strip_prefix("ZNAXIS")
+                        .and_then(|axis| axis.parse::<usize>().ok())
+                        .map_or((5, 0), |axis| (3, axis)),
+                }
+            });
+        }
+
+        mandatory.extend(rest);
         Self {
-            cards: mandatory.iter().cloned().chain(rest.cloned()).collect(),
+            cards: mandatory,
             // A header being written out is measured by what it writes.
             bytes_in_file: None,
         }
